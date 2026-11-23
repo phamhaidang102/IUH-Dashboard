@@ -789,6 +789,460 @@ tr.modified-row input.edit-input {
     }
 }
 
+/* ============================================================
+   CARD MỤC TIÊU XẾP LOẠI TỐT NGHIỆP (KẾT HỢP CTK)
+   ============================================================ */
+.stat-card.grad-target-card {
+    padding: 16px 18px;
+    gap: 10px;
+}
+
+.grad-target-header {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.stat-card.grad-target-card h3 {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--primary);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+}
+
+.grad-target-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.grad-source-badge {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: rgba(148, 163, 184, 0.12);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    padding: 2px 8px;
+    border-radius: 99px;
+    white-space: nowrap;
+}
+
+.grad-source-badge.is-ctk {
+    color: #34d399;
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.35);
+}
+
+.grad-sync-ctk-btn {
+    padding: 2px 8px !important;
+    font-size: 11px !important;
+}
+
+.grad-target-list {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.grad-target-empty {
+    font-size: 12.5px;
+    color: var(--text-muted);
+    padding: 12px 0;
+}
+
+.grad-tier-row {
+    display: grid;
+    grid-template-columns: 112px 1fr;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.5);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.grad-tier-badge {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.25;
+}
+
+.grad-tier-min {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.grad-tier-row.tier-xs .grad-tier-name { color: #c084fc; }
+.grad-tier-row.tier-gioi .grad-tier-name { color: #34d399; }
+.grad-tier-row.tier-kha .grad-tier-name { color: #60a5fa; }
+.grad-tier-row.tier-tb .grad-tier-name { color: #fbbf24; }
+
+.grad-tier-detail {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-main);
+}
+
+.grad-tier-detail .tier-sub {
+    display: block;
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 1px;
+}
+
+.grad-tier-detail .tier-ok {
+    color: #34d399;
+    font-weight: 600;
+}
+
+.grad-tier-detail .tier-warn {
+    color: #fbbf24;
+    font-weight: 600;
+}
+
+@media (max-width: 640px) {
+    .grad-tier-row {
+        grid-template-columns: 1fr;
+        gap: 4px;
+    }
+}
+
+/* ============================================================
+   TRANG XUẤT DỮ LIỆU & PREVIEW FILE (EXCEL / WORD)
+   ============================================================ */
+.exp-control-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 18px 20px;
+    margin-bottom: 18px;
+}
+
+.exp-status-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+
+.exp-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 99px;
+    font-size: 12px;
+    background: rgba(148, 163, 184, 0.12);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    color: var(--text-main);
+}
+
+.exp-status-pill.ok {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.35);
+    color: #34d399;
+}
+
+.exp-status-pill.warn {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.35);
+    color: #fbbf24;
+}
+
+.exp-sync-feedback {
+    font-size: 12.5px;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.3);
+    padding: 8px 12px;
+    border-radius: 8px;
+    margin-bottom: 14px;
+}
+
+.exp-options-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.exp-checkboxes {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.exp-chk-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13.5px;
+    color: var(--text-main);
+    cursor: pointer;
+    user-select: none;
+}
+
+.exp-chk-item input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--primary);
+    cursor: pointer;
+}
+
+.exp-lhp-opt-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.exp-dot-select {
+    background: var(--bg-dark);
+    color: var(--text-main);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+
+.exp-download-actions {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.exp-btn-xlsx {
+    background: linear-gradient(135deg, #16a34a, #15803d);
+}
+
+.exp-btn-xlsx:hover:not(:disabled) {
+    background: linear-gradient(135deg, #15803d, #166534);
+}
+
+.exp-btn-doc {
+    background: linear-gradient(135deg, #2563eb, #1d4ed8);
+}
+
+.exp-preview-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    overflow: hidden;
+}
+
+.exp-preview-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px 18px;
+    background: rgba(15, 23, 42, 0.65);
+    border-bottom: 1px solid var(--border-color);
+}
+
+.exp-preview-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.exp-preview-modes {
+    display: flex;
+    gap: 8px;
+}
+
+.exp-preview-mode-btn {
+    background: var(--bg-dark);
+    color: var(--text-muted);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+
+.exp-preview-mode-btn.active {
+    background: rgba(59, 130, 246, 0.18);
+    color: #93c5fd;
+    border-color: var(--primary);
+}
+
+.exp-preview-body {
+    padding: 16px 18px;
+    max-height: 68vh;
+    overflow-y: auto;
+}
+
+.exp-preview-empty {
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--text-muted);
+    font-size: 14px;
+}
+
+.exp-sheet-tabs-bar {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--border-color);
+    padding-bottom: 10px;
+}
+
+.exp-sheet-tab {
+    background: var(--bg-dark);
+    color: var(--text-muted);
+    border: 1px solid var(--border-color);
+    border-radius: 8px 8px 0 0;
+    padding: 7px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.exp-sheet-tab.active {
+    background: #1e3a8a;
+    color: #ffffff;
+    border-color: #3b82f6;
+}
+
+.exp-sheet-banner {
+    background: #1e3a8a;
+    color: #ffffff;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-weight: 700;
+    font-size: 14px;
+    margin-bottom: 12px;
+}
+
+.exp-sheet-block-title {
+    margin: 14px 0 6px;
+    padding: 6px 10px;
+    background: rgba(59, 130, 246, 0.16);
+    border-left: 4px solid var(--primary);
+    color: #93c5fd;
+    font-weight: 700;
+    font-size: 13px;
+    border-radius: 4px;
+}
+
+.exp-excel-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    margin-bottom: 10px;
+    background: rgba(15, 23, 42, 0.55);
+}
+
+.exp-excel-table th {
+    background: #2563eb;
+    color: #ffffff;
+    padding: 8px 10px;
+    text-align: left;
+    border: 1px solid var(--border-color);
+    white-space: nowrap;
+}
+
+.exp-excel-table td {
+    padding: 7px 10px;
+    border: 1px solid var(--border-color);
+    color: var(--text-main);
+    vertical-align: top;
+}
+
+.exp-excel-table td.exp-cell-key {
+    width: 32%;
+    font-weight: 700;
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.exp-excel-table tr.exp-row-success td {
+    background: rgba(16, 185, 129, 0.08);
+}
+
+.exp-excel-table tr.exp-row-danger td {
+    background: rgba(239, 68, 68, 0.1);
+}
+
+.exp-excel-table tr.exp-row-info td {
+    background: rgba(59, 130, 246, 0.08);
+}
+
+.exp-excel-table tr.exp-row-summary td {
+    background: rgba(148, 163, 184, 0.14);
+    font-weight: 700;
+}
+
+.exp-word-paper {
+    background: #ffffff;
+    color: #0f172a;
+    padding: 24px 28px;
+    border-radius: 8px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+.exp-word-paper .exp-doc-header {
+    border-bottom: 2px solid #2563eb;
+    padding-bottom: 8px;
+    margin-bottom: 16px;
+}
+
+.exp-word-paper .exp-doc-header h1 {
+    margin: 0 0 4px;
+    font-size: 18px;
+    color: #1e3a8a;
+}
+
+.exp-word-paper .exp-doc-meta {
+    font-size: 12px;
+    color: #475569;
+}
+
+.exp-word-paper .exp-doc-section {
+    margin-bottom: 20px;
+}
+
+.exp-word-paper .exp-doc-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 12px;
+    font-size: 12px;
+}
+
+.exp-word-paper .exp-doc-table th {
+    background: #2563eb;
+    color: #ffffff;
+    border: 1px solid #cbd5e1;
+    padding: 6px 8px;
+    text-align: left;
+}
+
+.exp-word-paper .exp-doc-table td {
+    border: 1px solid #cbd5e1;
+    padding: 6px 8px;
+    color: #0f172a;
+    vertical-align: top;
+}
+
 @media (forced-colors: active) {
     .stat-card, .table-container, .lhp-left-panel, .lhp-tuition-card,
     .lhp-course-card, .lhp-class-option, .lhp-modal-box, .btn-primary, .lhp-mini-btn {

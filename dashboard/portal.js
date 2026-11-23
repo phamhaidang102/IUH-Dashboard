@@ -4,6 +4,8 @@
 let globalDashboardData = null;
 let progressState = { current: 0, total: 130 };
 let isSyncing = false;
+let _portalCtkData = null;
+let _lastGradeCalcState = null;
 
 // — Hex defaults cho bảng màu mới (tự do, không giới hạn bởi 11 màu cũ)
 const GOOGLE_COLORS = {
@@ -293,6 +295,7 @@ function buildSubjectRow(sub, semIndex) {
   tr.className = "subject-row";
   tr.dataset.semIdx = semIndex;
   tr.dataset.mahp = sub.maHP;
+  tr.dataset.tenhp = sub.tenHP || "";
   tr.dataset.tc = sub.soTC;
   tr.dataset.excluded = sub.isExcludedFromGPA;
   tr.dataset.istichhop = sub.isTichHop;
@@ -591,6 +594,7 @@ function computeSemesterAggregates(semIndex, globalHistory) {
 
   semRows.forEach((tr) => {
     const maHP = tr.dataset.mahp;
+    const tenHP = tr.dataset.tenhp || "";
     const isExcluded = tr.dataset.excluded === "true";
     const soTC = parseInt(tr.dataset.tc, 10);
     const he10 = parseFloat(tr.querySelector(".cell-he10")?.innerText);
@@ -606,7 +610,7 @@ function computeSemesterAggregates(semIndex, globalHistory) {
     }
 
     if (!globalHistory[maHP] || he10 > globalHistory[maHP].he10) {
-      globalHistory[maHP] = { he10, he4, soTC, isExcluded, isDat };
+      globalHistory[maHP] = { he10, he4, soTC, isExcluded, isDat, tenHP };
     }
   });
 
@@ -690,7 +694,544 @@ function recalculateOverallGPA() {
   const valGpa4 = $("val-gpa-4");
   if (valGpa10) valGpa10.innerText = roundGPA(finalCumSum10, finalCumTC);
   if (valGpa4) valGpa4.innerText = roundGPA(finalCumSum4, finalCumTC);
+
+  _lastGradeCalcState = {
+    cumTC: finalCumTC,
+    cumSum10: finalCumSum10,
+    cumSum4: finalCumSum4,
+    globalHistory,
+  };
+  renderGraduationTargets(finalCumTC, finalCumSum4, globalHistory);
 }
+
+// =============================================================================
+// MỤC TIÊU XẾP LOẠI TỐT NGHIỆP (KẾT HỢP KẾT QUẢ HỌC TẬP & CHƯƠNG TRÌNH KHUNG)
+// =============================================================================
+
+function normalizeSubjectNameSimple(str) {
+  if (!str) return "";
+  return String(str)
+    .replace(/\[mô phỏng\]/gi, "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function escapeGradHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function isCtkCourseExcludedFromGpa(hp) {
+  if (!hp) return false;
+  if (hp.KhongTinhDiemTBC === true) return true;
+  const name = String(hp.TenMonHoc || "");
+  return /quốc phòng|thể chất|(?:tiếng anh|anh văn)(?!\s*chuyên ngành)/i.test(name);
+}
+
+function buildGradeHistoryLookup(globalHistory) {
+  const byCode = {};
+  const bySuffix6 = {};
+  const byName = {};
+  Object.entries(globalHistory || {}).forEach(([code, entry]) => {
+    const clean = String(code || "").trim();
+    if (clean) {
+      byCode[clean] = { code: clean, entry };
+      if (clean.length >= 6) {
+        const s6 = clean.slice(-6);
+        if (!bySuffix6[s6]) bySuffix6[s6] = { code: clean, entry };
+      }
+    }
+    const nKey = normalizeSubjectNameSimple(entry?.tenHP || "");
+    if (nKey && !byName[nKey]) byName[nKey] = { code: clean, entry };
+  });
+  return { byCode, bySuffix6, byName };
+}
+
+function findHistoryEntryForCtkCourse(hp, lookup) {
+  if (!hp || !lookup) return null;
+  const maHP = String(hp.MaHocPhan || "").trim();
+  const maMH = String(hp.MaMonHoc || "").trim();
+  if (maHP && lookup.byCode[maHP]) return lookup.byCode[maHP];
+  if (maMH && lookup.byCode[maMH]) return lookup.byCode[maMH];
+  if (maMH && maMH.length >= 5 && lookup.bySuffix6[maMH]) {
+    return lookup.bySuffix6[maMH];
+  }
+  const nKey = normalizeSubjectNameSimple(hp.TenMonHoc || "");
+  if (nKey && lookup.byName[nKey]) return lookup.byName[nKey];
+  return null;
+}
+
+/**
+ * Tính danh sách các học phần tính GPA còn lại dựa trên Chương trình khung (CTK)
+ * và tách các môn bị rớt trong globalHistory ra để không bị tính trùng tổng tín chỉ.
+ */
+function computeRemainingCtkGpaCourses(
+  globalHistory,
+  ctkData,
+  fallbackTotalCredits = 130,
+  progressCurrent = 0,
+) {
+  let rawCumTC = 0;
+  let rawCumSum4 = 0;
+  let failedTC = 0;
+  let failedSum4 = 0;
+  const retakeCourses = [];
+
+  Object.entries(globalHistory || {}).forEach(([code, sub]) => {
+    if (!sub || sub.isExcluded) return;
+    const tc = Number(sub.soTC || 0);
+    const he4 = Number(sub.he4 || 0);
+    rawCumTC += tc;
+    rawCumSum4 += he4 * tc;
+    if (!sub.isDat && tc > 0) {
+      failedTC += tc;
+      failedSum4 += he4 * tc;
+      retakeCourses.push({
+        maMH: code,
+        tenMonHoc: sub.tenHP || code,
+        tc,
+        isRetake: true,
+      });
+    }
+  });
+
+  const effectiveCumTC = Math.max(0, rawCumTC - failedTC);
+  const effectiveCumSum4 = Math.max(0, rawCumSum4 - failedSum4);
+
+  if (ctkData && Array.isArray(ctkData.ChuongTrinhHocKy) && ctkData.ChuongTrinhHocKy.length > 0) {
+    const lookup = buildGradeHistoryLookup(globalHistory);
+    const remainingCourses = [...retakeCourses];
+    const seenCtkKeys = new Set();
+
+    ctkData.ChuongTrinhHocKy.forEach((hocKy) => {
+      const bbList = hocKy.HocPhanBatBuoc || [];
+      const tcList = hocKy.HocPhanTuChon || [];
+      const hkTc = Number(hocKy.SoTinChiHocKy || 0);
+
+      let sumBbAllTC = 0;
+      let sumBbGpaTC = 0;
+
+      bbList.forEach((hp) => {
+        const tc = parseInt(hp.DVHT || hp.SoTinChi || 0, 10) || 0;
+        const excluded = isCtkCourseExcludedFromGpa(hp);
+        sumBbAllTC += tc;
+        if (!excluded) sumBbGpaTC += tc;
+
+        if (excluded || tc <= 0) return;
+        const histMatch = findHistoryEntryForCtkCourse(hp, lookup);
+        if (hp.IsDat || histMatch) return; // Đã đạt hoặc đã có trong globalHistory (kể cả môn rớt đã nằm trong retakeCourses)
+
+        const uKey = String(hp.MaHocPhan || hp.MaMonHoc || hp.TenMonHoc || "").trim();
+        if (uKey && seenCtkKeys.has(uKey)) return;
+        if (uKey) seenCtkKeys.add(uKey);
+
+        remainingCourses.push({
+          maMH: hp.MaMonHoc || hp.MaHocPhan || "",
+          tenMonHoc: hp.TenMonHoc || "",
+          tc,
+          hocKy: hocKy.HocKy || "?",
+          isRetake: false,
+          isTuChon: false,
+        });
+      });
+
+      if (tcList.length > 0 && hkTc > 0) {
+        const baseBbTC = hkTc >= sumBbAllTC ? sumBbAllTC : sumBbGpaTC;
+        const reqTuChonTC = Math.max(0, hkTc - baseBbTC);
+
+        let coveredTuChonTC = 0;
+        const candidateElectives = [];
+
+        tcList.forEach((hp) => {
+          const tc = parseInt(hp.DVHT || hp.SoTinChi || 0, 10) || 0;
+          const excluded = isCtkCourseExcludedFromGpa(hp);
+          const histMatch = findHistoryEntryForCtkCourse(hp, lookup);
+          if (hp.IsDat || histMatch) {
+            coveredTuChonTC += tc;
+          } else if (!excluded && tc > 0) {
+            candidateElectives.push({ hp, tc });
+          }
+        });
+
+        let missingTuChonTC = Math.max(0, reqTuChonTC - coveredTuChonTC);
+        while (missingTuChonTC > 0 && candidateElectives.length > 0) {
+          let pickIdx = candidateElectives.findIndex((c) => c.tc === missingTuChonTC);
+          if (pickIdx < 0) pickIdx = 0;
+          const picked = candidateElectives.splice(pickIdx, 1)[0];
+          const uKey = String(
+            picked.hp.MaHocPhan || picked.hp.MaMonHoc || picked.hp.TenMonHoc || "",
+          ).trim();
+          if (!uKey || !seenCtkKeys.has(uKey)) {
+            if (uKey) seenCtkKeys.add(uKey);
+            remainingCourses.push({
+              maMH: picked.hp.MaMonHoc || picked.hp.MaHocPhan || "",
+              tenMonHoc: picked.hp.TenMonHoc || "",
+              tc: picked.tc,
+              hocKy: hocKy.HocKy || "?",
+              isRetake: false,
+              isTuChon: true,
+            });
+          }
+          missingTuChonTC -= picked.tc;
+        }
+      }
+    });
+
+    const remTC = remainingCourses.reduce((sum, c) => sum + c.tc, 0);
+    return {
+      hasCtk: true,
+      remainingCourses,
+      remTC,
+      effectiveCumTC,
+      effectiveCumSum4,
+      rawCumTC,
+      rawCumSum4,
+    };
+  }
+
+  // Fallback ước lượng khi chưa tải Chương trình khung
+  const estRemNewTC = Math.max(
+    0,
+    (Number(fallbackTotalCredits) || 130) - Math.max(Number(progressCurrent) || 0, rawCumTC),
+  );
+  const syntheticCourses = [...retakeCourses];
+  let left = estRemNewTC;
+  while (left >= 3) {
+    syntheticCourses.push({ tc: 3, isSynthetic: true });
+    left -= 3;
+  }
+  if (left > 0) {
+    syntheticCourses.push({ tc: left, isSynthetic: true });
+  }
+  const remTC = syntheticCourses.reduce((sum, c) => sum + c.tc, 0);
+  return {
+    hasCtk: false,
+    remainingCourses: syntheticCourses,
+    remTC,
+    effectiveCumTC,
+    effectiveCumSum4,
+    rawCumTC,
+    rawCumSum4,
+  };
+}
+
+/**
+ * Quy đổi targetTC thành tổ hợp (x môn 3TC, y môn 2TC, ...) dựa trên các môn thực tế còn lại trong CTK.
+ */
+function decomposeCreditsToCourseBreakdown(targetTC, courses) {
+  const list = Array.isArray(courses) ? courses.filter((c) => Number(c.tc || 0) > 0) : [];
+  if (targetTC <= 0 || list.length === 0) return { text: "", actualTC: 0, counts: {} };
+
+  const formatCounts = (countsObj) =>
+    Object.keys(countsObj)
+      .map((k) => Number(k))
+      .sort((a, b) => b - a)
+      .filter((tc) => countsObj[tc] > 0)
+      .map((tc) => `${countsObj[tc]} môn ${tc}TC`)
+      .join(" + ");
+
+  const totalAvailTC = list.reduce((s, c) => s + Number(c.tc || 0), 0);
+  if (targetTC >= totalAvailTC) {
+    const allCounts = {};
+    list.forEach((c) => {
+      const tc = Number(c.tc);
+      allCounts[tc] = (allCounts[tc] || 0) + 1;
+    });
+    return { text: formatCounts(allCounts), actualTC: totalAvailTC, counts: allCounts };
+  }
+
+  // Ưu tiên chọn môn 3TC, 2TC, 4TC, 1TC để tổ hợp dễ đọc
+  const prefOrder = { 3: 0, 2: 1, 4: 2, 1: 3 };
+  const sorted = [...list].sort((a, b) => {
+    const pa = prefOrder[a.tc] ?? 4;
+    const pb = prefOrder[b.tc] ?? 4;
+    return pa !== pb ? pa - pb : a.tc - b.tc;
+  });
+
+  // Bounded subset-sum DP tìm tổng >= targetTC có overshoot nhỏ nhất, ưu tiên môn 3TC & 2TC
+  const maxSum = totalAvailTC;
+  const dp = new Array(maxSum + 1).fill(null);
+  dp[0] = { penalty: 0, count: 0, used: {} };
+
+  for (const item of sorted) {
+    const tc = Number(item.tc);
+    const itemPenalty = tc === 3 || tc === 2 ? 0 : 1;
+    for (let s = maxSum - tc; s >= 0; s--) {
+      if (!dp[s]) continue;
+      const ns = s + tc;
+      const candPenalty = dp[s].penalty + itemPenalty;
+      const candCount = dp[s].count + 1;
+      const cur = dp[ns];
+      if (
+        !cur ||
+        candPenalty < cur.penalty ||
+        (candPenalty === cur.penalty && candCount < cur.count)
+      ) {
+        const nextUsed = { ...dp[s].used };
+        nextUsed[tc] = (nextUsed[tc] || 0) + 1;
+        dp[ns] = { penalty: candPenalty, count: candCount, used: nextUsed };
+      }
+    }
+  }
+
+  let bestSum = -1;
+  for (let s = targetTC; s <= maxSum; s++) {
+    if (dp[s]) {
+      bestSum = s;
+      break;
+    }
+  }
+  if (bestSum < 0) return { text: "", actualTC: 0, counts: {} };
+
+  return {
+    text: formatCounts(dp[bestSum].used),
+    actualTC: bestSum,
+    counts: dp[bestSum].used,
+  };
+}
+
+function findImprovementCoursesForDeficit(deficitPoints, globalHistory, targetGrade4 = 4.0) {
+  const candidates = Object.entries(globalHistory || {})
+    .filter(([, sub]) => sub && !sub.isExcluded && sub.soTC > 0 && sub.he4 < targetGrade4 - 1e-6)
+    .map(([code, sub]) => ({
+      code,
+      tenMonHoc: sub.tenHP || code,
+      tc: Number(sub.soTC),
+      he4: Number(sub.he4),
+      gainPerTc: targetGrade4 - Number(sub.he4),
+      totalGain: (targetGrade4 - Number(sub.he4)) * Number(sub.soTC),
+    }))
+    .sort((a, b) => a.he4 - b.he4 || b.tc - a.tc);
+
+  let gained = 0;
+  let impTC = 0;
+  const picked = [];
+  for (const c of candidates) {
+    if (gained >= deficitPoints - 1e-9) break;
+    gained += c.totalGain;
+    impTC += c.tc;
+    picked.push(c);
+  }
+  const breakdown = decomposeCreditsToCourseBreakdown(impTC, picked);
+  return {
+    impTC,
+    breakdownText: breakdown.text,
+    possible: gained >= deficitPoints - 1e-9,
+  };
+}
+
+function computeGraduationTargetRows(
+  cumTC,
+  cumSum4,
+  globalHistory,
+  ctkData,
+  fallbackTotalCredits = 130,
+  progressCurrent = 0,
+) {
+  const remInfo = computeRemainingCtkGpaCourses(
+    globalHistory,
+    ctkData,
+    fallbackTotalCredits,
+    progressCurrent,
+  );
+  const totalGpaTC = remInfo.effectiveCumTC + remInfo.remTC;
+  const currentGpa4 = cumTC > 0 ? cumSum4 / cumTC : 0;
+
+  const TIERS = [
+    { key: "xs", name: "Xuất sắc", minGpa: 3.6, cssClass: "tier-xs" },
+    { key: "gioi", name: "Giỏi", minGpa: 3.2, cssClass: "tier-gioi" },
+    { key: "kha", name: "Khá", minGpa: 2.5, cssClass: "tier-kha" },
+    { key: "tb", name: "Trung bình", minGpa: 2.0, cssClass: "tier-tb" },
+  ];
+
+  const rows = TIERS.map((tier) => {
+    if (totalGpaTC <= 0) {
+      return {
+        ...tier,
+        status: "empty",
+        primary: "Chưa có dữ liệu tín chỉ",
+        sub: "",
+      };
+    }
+
+    const neededPoints = tier.minGpa * totalGpaTC - remInfo.effectiveCumSum4;
+
+    if (remInfo.remTC === 0) {
+      if (currentGpa4 >= tier.minGpa - 1e-9) {
+        return {
+          ...tier,
+          status: "achieved",
+          primary: `✅ Đã đạt (GPA ${currentGpa4.toFixed(2)})`,
+          sub: "Đã hoàn thành các môn tính GPA trong CTK",
+        };
+      }
+      const deficit = tier.minGpa * totalGpaTC - remInfo.effectiveCumSum4;
+      const imp = findImprovementCoursesForDeficit(deficit, globalHistory, 4.0);
+      return {
+        ...tier,
+        status: "improve",
+        primary: `⚠️ Cần cải thiện ~${imp.impTC} TC lên A+ (4.0)`,
+        sub: imp.breakdownText ? `⇒ ${imp.breakdownText}` : "Cần học cải thiện môn điểm thấp",
+      };
+    }
+
+    if (neededPoints <= 0) {
+      return {
+        ...tier,
+        status: "achieved",
+        primary: "✅ Đã chắc chắn đạt mốc",
+        sub: `Điểm tích lũy hiện tại đã vượt sàn tốt nghiệp ${tier.minGpa.toFixed(2)}`,
+      };
+    }
+
+    const minAvgRem = neededPoints / remInfo.remTC;
+
+    if (minAvgRem > 4.0 + 1e-6) {
+      const deficit = neededPoints - remInfo.remTC * 4.0;
+      const imp = findImprovementCoursesForDeficit(deficit, globalHistory, 4.0);
+      const remPart = decomposeCreditsToCourseBreakdown(remInfo.remTC, remInfo.remainingCourses);
+      return {
+        ...tier,
+        status: "improve",
+        primary: `⚠️ ${remInfo.remTC} TC còn lại đạt A+ & cải thiện ${imp.impTC} TC`,
+        sub: `Cải thiện: ${imp.breakdownText || imp.impTC + " TC"} lên A+${remPart.text ? ` • Còn học: ${remPart.text}` : ""}`,
+      };
+    }
+
+    if (minAvgRem <= 1.0 + 1e-6) {
+      const allRem = decomposeCreditsToCourseBreakdown(remInfo.remTC, remInfo.remainingCourses);
+      return {
+        ...tier,
+        status: "safe",
+        primary: `✅ Qua hết ${remInfo.remTC} TC còn lại (≥ D / 1.0)`,
+        sub: allRem.text ? `Gồm: ${allRem.text}` : "",
+      };
+    }
+
+    let highGrade = 3.8;
+    let highLabel = "A";
+    let baseGrade = 3.0;
+    let baseLabel = "B";
+    if (minAvgRem > 3.8) {
+      highGrade = 4.0;
+      highLabel = "A+";
+      baseGrade = 3.5;
+      baseLabel = "B+";
+    } else if (minAvgRem > 3.0) {
+      highGrade = 3.8;
+      highLabel = "A";
+      baseGrade = 3.0;
+      baseLabel = "B";
+    } else if (minAvgRem > 2.5) {
+      highGrade = 3.5;
+      highLabel = "B+";
+      baseGrade = 2.0;
+      baseLabel = "C";
+    } else if (minAvgRem > 2.0) {
+      highGrade = 3.0;
+      highLabel = "B";
+      baseGrade = 2.0;
+      baseLabel = "C";
+    } else {
+      highGrade = 2.0;
+      highLabel = "C";
+      baseGrade = 1.0;
+      baseLabel = "D";
+    }
+
+    const rawNeededHighTC = Math.ceil(
+      (neededPoints - remInfo.remTC * baseGrade) / (highGrade - baseGrade) - 1e-9,
+    );
+    const neededHighTC = Math.min(remInfo.remTC, Math.max(1, rawNeededHighTC));
+    const breakdown = decomposeCreditsToCourseBreakdown(neededHighTC, remInfo.remainingCourses);
+    const prefixIcon = currentGpa4 >= tier.minGpa ? "🟢 " : "";
+    const coversAllRemaining = breakdown.actualTC >= remInfo.remTC;
+
+    return {
+      ...tier,
+      status: currentGpa4 >= tier.minGpa ? "on_track" : "target",
+      primary: coversAllRemaining
+        ? `${prefixIcon}Cần toàn bộ ${remInfo.remTC} TC đạt ${highLabel} (${highGrade.toFixed(1)})${breakdown.text ? ` ⇒ ${breakdown.text}` : ""}`
+        : `${prefixIcon}Cần ${neededHighTC} TC đạt ${highLabel} (${highGrade.toFixed(1)})${breakdown.text ? ` ⇒ ${breakdown.text}` : ""}`,
+      sub: coversAllRemaining
+        ? `TB ${remInfo.remTC} TC còn lại ≥ ${minAvgRem.toFixed(2)}`
+        : `Các TC còn lại ≥ ${baseLabel} (${baseGrade.toFixed(1)}) • TB ${remInfo.remTC} TC còn lại ≥ ${minAvgRem.toFixed(2)}`,
+    };
+  });
+
+  return { remInfo, currentGpa4, totalGpaTC, rows };
+}
+
+function renderGraduationTargets(cumTC, cumSum4, globalHistory) {
+  const container = $("graduation-target-body");
+  const badgeEl = $("grad-target-source-badge");
+  const syncBtn = $("btn-sync-ctk-from-grades");
+  if (!container) return;
+
+  const ctkSource =
+    _portalCtkData || (typeof _ctkCache !== "undefined" ? _ctkCache : null);
+
+  const calc = computeGraduationTargetRows(
+    cumTC,
+    cumSum4,
+    globalHistory,
+    ctkSource,
+    progressState.total || 130,
+    progressState.current || 0,
+  );
+
+  if (badgeEl) {
+    if (calc.remInfo.hasCtk) {
+      badgeEl.classList.add("is-ctk");
+      badgeEl.textContent = `CTK: Còn ${calc.remInfo.remTC} TC (${calc.remInfo.remainingCourses.length} môn GPA)`;
+    } else {
+      badgeEl.classList.remove("is-ctk");
+      badgeEl.textContent = `Ước lượng: Còn ${calc.remInfo.remTC} TC (Chưa có CTK)`;
+    }
+  }
+  if (syncBtn) {
+    syncBtn.style.display = calc.remInfo.hasCtk ? "none" : "inline-flex";
+  }
+
+  container.innerHTML = calc.rows
+    .map((r) => {
+      const primaryClass =
+        r.status === "achieved" || r.status === "safe"
+          ? "tier-ok"
+          : r.status === "improve"
+          ? "tier-warn"
+          : "";
+      return `
+        <div class="grad-tier-row ${r.cssClass}">
+          <div class="grad-tier-badge">
+            <span class="grad-tier-name">${escapeGradHtml(r.name)}</span>
+            <span class="grad-tier-min">GPA ≥ ${r.minGpa.toFixed(2)}</span>
+          </div>
+          <div class="grad-tier-detail">
+            <span class="${primaryClass}">${escapeGradHtml(r.primary)}</span>
+            ${r.sub ? `<span class="tier-sub">${escapeGradHtml(r.sub)}</span>` : ""}
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+window.computeRemainingCtkGpaCourses = computeRemainingCtkGpaCourses;
+window.decomposeCreditsToCourseBreakdown = decomposeCreditsToCourseBreakdown;
+window.computeGraduationTargetRows = computeGraduationTargetRows;
+window.getLastGradeCalcState = () => _lastGradeCalcState;
+window.getPortalCtkData = () =>
+  _portalCtkData || (typeof _ctkCache !== "undefined" ? _ctkCache : null);
+window.getGlobalDashboardData = () => globalDashboardData;
 
 function triggerSync() {
   const btnSync = $("btn-sync-grades");
@@ -936,12 +1477,13 @@ function initSurveyWidget() {
     "nav-grades",
     "nav-schedule",
     "nav-survey",
+    "nav-export",
     "nav-settings",
     "nav-ctk",
     "nav-lhp",
   ];
   const getCurrentContentNav = () =>
-    ["nav-grades", "nav-settings", "nav-ctk", "nav-lhp"]
+    ["nav-grades", "nav-export", "nav-settings", "nav-ctk", "nav-lhp"]
       .map((id) => $(id))
       .find((el) => el && el.classList.contains("active")) || $("nav-grades");
   const setExclusiveNavActive = (targetEl) => {
@@ -1058,6 +1600,7 @@ function initScheduleModal() {
     "nav-grades",
     "nav-schedule",
     "nav-survey",
+    "nav-export",
     "nav-settings",
     "nav-ctk",
     "nav-lhp",
@@ -1074,7 +1617,7 @@ function initScheduleModal() {
   navSchedule.addEventListener("click", (e) => {
     e.preventDefault();
     prevContentNavBeforeModal =
-      ["nav-grades", "nav-settings", "nav-ctk", "nav-lhp"]
+      ["nav-grades", "nav-export", "nav-settings", "nav-ctk", "nav-lhp"]
         .map((id) => $(id))
         .find((el) => el && el.classList.contains("active")) || $("nav-grades");
     setExclusiveNavActive(navSchedule);
@@ -1395,11 +1938,13 @@ function initSettingsUI() {
   const navGrades = $("nav-grades");
   const navSchedule = $("nav-schedule");
   const navSurvey = $("nav-survey");
+  const navExport = $("nav-export");
   const navSettings = $("nav-settings");
   const navCtk = $("nav-ctk");
   const navLhp = $("nav-lhp");
 
   const tabGrades = $("tab-content-grades");
+  const tabExport = $("tab-content-export");
   const tabSettings = $("tab-content-settings");
   const tabCtk = $("tab-content-ctk");
   const tabLhp = $("tab-content-lhp");
@@ -1412,8 +1957,8 @@ function initSettingsUI() {
 
   initPortalColorPickers();
 
-  const ALL_NAVS = [navGrades, navSchedule, navSurvey, navSettings, navCtk, navLhp];
-  const ALL_TABS = [tabGrades, tabSettings, tabCtk, tabLhp];
+  const ALL_NAVS = [navGrades, navSchedule, navSurvey, navExport, navSettings, navCtk, navLhp];
+  const ALL_TABS = [tabGrades, tabExport, tabSettings, tabCtk, tabLhp];
 
   function switchActiveNav(activeId) {
     ALL_NAVS.forEach((nav) => {
@@ -1434,6 +1979,9 @@ function initSettingsUI() {
 
     if (tabName === "grades") {
       if (tabGrades) tabGrades.style.display = "block";
+    } else if (tabName === "export") {
+      if (tabExport) tabExport.style.display = "block";
+      if (typeof loadExportTab === "function") loadExportTab();
     } else if (tabName === "settings") {
       if (tabSettings) tabSettings.style.display = "block";
       loadSettingsToForm();
@@ -1478,6 +2026,13 @@ function initSettingsUI() {
       if (!globalDashboardData) {
         triggerSync();
       }
+    });
+  }
+
+  if (navExport) {
+    navExport.addEventListener("click", (e) => {
+      e.preventDefault();
+      switchTab("export");
     });
   }
 
@@ -1527,7 +2082,10 @@ function initSettingsUI() {
     btnSaveSettings.addEventListener("click", saveSettingsFromForm);
   }
 
-  chrome.storage.local.get(["iuh_grade_data"], (result) => {
+  chrome.storage.local.get(["iuh_grade_data", "iuh_ctk_data"], (result) => {
+    if (result.iuh_ctk_data) {
+      _portalCtkData = result.iuh_ctk_data;
+    }
     if (result.iuh_grade_data) {
       globalDashboardData = result.iuh_grade_data;
       renderDashboard(globalDashboardData);
@@ -1540,6 +2098,39 @@ function initSettingsUI() {
       }
     }
   });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.iuh_ctk_data?.newValue) {
+      _portalCtkData = changes.iuh_ctk_data.newValue;
+      if (globalDashboardData) {
+        recalculateOverallGPA();
+      }
+    }
+  });
+
+  const btnSyncCtkFromGrades = $("btn-sync-ctk-from-grades");
+  if (btnSyncCtkFromGrades) {
+    btnSyncCtkFromGrades.addEventListener("click", async () => {
+      if (typeof fetchChuongTrinhKhung !== "function") return;
+      btnSyncCtkFromGrades.disabled = true;
+      const oldText = btnSyncCtkFromGrades.textContent;
+      btnSyncCtkFromGrades.textContent = "⏳ Đang tải...";
+      try {
+        const data = await fetchChuongTrinhKhung();
+        if (data) {
+          _portalCtkData = data;
+          if (typeof buildCtkIndex === "function") buildCtkIndex(data);
+          chrome.storage.local.set({ iuh_ctk_data: data });
+          if (globalDashboardData) recalculateOverallGPA();
+        } else {
+          alert("Vui lòng mở và đăng nhập trang dkhp.iuh.edu.vn trước, sau đó bấm 'Tải CTK' lại.");
+        }
+      } finally {
+        btnSyncCtkFromGrades.disabled = false;
+        btnSyncCtkFromGrades.textContent = oldText;
+      }
+    });
+  }
 
   const btnSyncGrades = $("btn-sync-grades");
   if (btnSyncGrades) {

@@ -212,6 +212,8 @@
             border-top: 1px solid var(--border-color);
           "
         >
+          <a href="#" id="nav-export">📥 Xuất dữ liệu</a>
+          <div style="border-top: 1px solid var(--border-color); margin: 8px 0;"></div>
           <a
             href="#"
             id="nav-settings"
@@ -271,24 +273,25 @@
               <h3>GPA (Hệ 4)</h3>
               <p class="stat-value text-orange" id="val-gpa-4">--</p>
             </div>
-            <div class="stat-card reg-card" id="reg-panel">
-              <h3>📜 Quy chế đào tạo IUH</h3>
-              <ul class="reg-list">
-                <li>
-                  <b>Lý thuyết:</b>
-                  <code>50% Cuối kỳ + 30% Giữa kỳ + 20% Thường xuyên</code>.
-                </li>
-                <li><b>Điểm liệt:</b> Thi cuối kỳ &lt; 3.0 ➜ <b>F (Rớt)</b>.</li>
-                <li>
-                  <b>Tích hợp:</b> Thực hành &lt; 3.0 ➜ Không được thi Lý thuyết.
-                </li>
-                <li>
-                  <b>Làm tròn:</b> &lt;0.25 → 0.0 | 0.25–&lt;0.75 → 0.5 | ≥0.75 →
-                  1.0.
-                </li>
-                <li><b>Tốt nghiệp/Thực tập:</b> Đạt từ 5.0 trở lên.</li>
-                <li><b>Loại trừ:</b> Thể chất, Quốc phòng không tính GPA.</li>
-              </ul>
+            <div class="stat-card reg-card grad-target-card" id="reg-panel">
+              <div class="grad-target-header">
+                <h3>🎯 Mục tiêu xếp loại tốt nghiệp</h3>
+                <div class="grad-target-meta" id="grad-target-meta">
+                  <span id="grad-target-source-badge" class="grad-source-badge">Đang tính...</span>
+                  <button
+                    type="button"
+                    id="btn-sync-ctk-from-grades"
+                    class="lhp-mini-btn grad-sync-ctk-btn"
+                    title="Tải dữ liệu Chương trình khung từ DKHP để tính chính xác số môn 3TC / 2TC còn lại"
+                    style="display: none;"
+                  >
+                    🔄 Tải CTK
+                  </button>
+                </div>
+              </div>
+              <div class="grad-target-list" id="graduation-target-body">
+                <div class="grad-target-empty">Chưa có dữ liệu bảng điểm để tính mục tiêu.</div>
+              </div>
             </div>
           </section>
 
@@ -1234,6 +1237,78 @@
           </div>
         </div>
 
+        <!-- ============================================================ -->
+        <!--  TAB: XUẤT DỮ LIỆU (EXCEL / WORD + XEM TRƯỚC)               -->
+        <!-- ============================================================ -->
+        <div id="tab-content-export" class="tab-pane" style="display: none">
+          <header class="topbar">
+            <div>
+              <h1>Xuất Dữ Liệu Học Tập</h1>
+              <p class="subtitle text-muted font-medium">
+                Xuất báo cáo Kết quả học tập, Chương trình khung &amp; Lịch học dự kiến (không bao gồm Clipboard) ra file Excel hoặc Word để người dùng và AI đọc dễ dàng.
+              </p>
+            </div>
+            <button id="btn-export-refresh-all" class="btn-primary">
+              <span class="icon">🔄</span> Đồng bộ dữ liệu mới nhất
+            </button>
+          </header>
+
+          <section class="exp-control-card">
+            <div class="exp-status-bar" id="exp-data-status-bar">
+              <!-- Trạng thái 3 nguồn dữ liệu render bởi data-exporter.js -->
+            </div>
+            <div id="exp-sync-feedback" class="exp-sync-feedback" style="display: none;"></div>
+
+            <div class="exp-options-row">
+              <div class="exp-checkboxes">
+                <label class="exp-chk-item">
+                  <input type="checkbox" id="exp-chk-grades" checked />
+                  <span>📊 Kết quả học tập &amp; Mục tiêu xếp loại tốt nghiệp</span>
+                </label>
+                <label class="exp-chk-item">
+                  <input type="checkbox" id="exp-chk-ctk" checked />
+                  <span>🗂️ Chương trình khung &amp; Môn đủ điều kiện học</span>
+                </label>
+                <div class="exp-lhp-opt-wrap">
+                  <label class="exp-chk-item">
+                    <input type="checkbox" id="exp-chk-lhp" checked />
+                    <span>📅 Lịch học dự kiến (Thời khóa biểu &amp; Lớp đã xếp — Không gồm Clipboard)</span>
+                  </label>
+                  <select id="exp-dot-select" aria-label="Chọn đợt LHP để xuất" class="exp-dot-select">
+                    <option value="64">HK1 (2026 - 2027)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="exp-download-actions">
+                <button type="button" id="btn-export-xlsx" class="btn-primary exp-btn-xlsx">
+                  <span>📊</span> Tải File Excel (.xlsx)
+                </button>
+                <button type="button" id="btn-export-doc" class="btn-primary exp-btn-doc">
+                  <span>📄</span> Tải File Word (.doc)
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="exp-preview-card" id="export-preview-container">
+            <div class="exp-preview-toolbar">
+              <div class="exp-preview-title">👁️ Xem trước nội dung trước khi tải xuống</div>
+              <div class="exp-preview-modes">
+                <button type="button" class="exp-preview-mode-btn active" data-mode="excel">
+                  📑 Dạng Excel (Từng Sheet)
+                </button>
+                <button type="button" class="exp-preview-mode-btn" data-mode="word">
+                  📄 Dạng Word (Báo cáo liền mạch)
+                </button>
+              </div>
+            </div>
+            <div id="export-preview-body" class="exp-preview-body">
+              <!-- Nội dung preview render bởi data-exporter.js -->
+            </div>
+          </section>
+        </div>
+
         <!-- Modal Chi tiết lịch học -->
         
 
@@ -1357,6 +1432,7 @@
     <script src="grade-scraper.js"></script>
     <script src="dkhp-api.js"></script>
     <script src="portal.js"></script>
+    <script src="data-exporter.js"></script>
 
     <!-- Shared Portal Color Picker Panel -->
     <div id="portal-color-panel">
