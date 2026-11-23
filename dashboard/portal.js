@@ -1085,6 +1085,8 @@ function computeGraduationTargetRows(
         achieved: false,
         status: "empty",
         primary: "Chưa có dữ liệu tín chỉ",
+        creditsNote: "Chưa có dữ liệu",
+        coursesNote: "—",
         sub: "",
       };
     }
@@ -1095,6 +1097,8 @@ function computeGraduationTargetRows(
         achieved: true,
         status: "achieved",
         primary: `✅ Đã đạt (GPA ${currentGpa4.toFixed(2)})`,
+        creditsNote: "Đã đạt",
+        coursesNote: "—",
         sub: "",
       };
     }
@@ -1105,6 +1109,8 @@ function computeGraduationTargetRows(
         achieved: false,
         status: "target",
         primary: `Cần đạt điểm TB từ ${tier.minGpa.toFixed(2)} trở lên`,
+        creditsNote: `TB ≥ ${tier.minGpa.toFixed(2)}`,
+        coursesNote: "—",
         sub: "",
       };
     }
@@ -1123,6 +1129,8 @@ function computeGraduationTargetRows(
         achieved: false,
         status: "target",
         primary: `Cần ${k} tín chỉ đạt A ➜ ${breakdown.text}`,
+        creditsNote: `${k} TC đạt A (3.8)`,
+        coursesNote: breakdown.text || "—",
         sub: "",
       };
     }
@@ -1137,6 +1145,8 @@ function computeGraduationTargetRows(
         achieved: false,
         status: "target",
         primary: `Cần ${k4} tín chỉ đạt A+ ➜ ${breakdown4.text}`,
+        creditsNote: `${k4} TC đạt A+ (4.0)`,
+        coursesNote: breakdown4.text || "—",
         sub: "",
       };
     }
@@ -1153,6 +1163,11 @@ function computeGraduationTargetRows(
         remInfo.remTC > 0
           ? `⚠️ Cần ${remInfo.remTC} TC còn lại đạt A+ & cải thiện ${imp.impTC} TC (${impNote})`
           : `⚠️ Cần học cải thiện ${imp.impTC} TC lên A+ (${impNote})`,
+      creditsNote:
+        remInfo.remTC > 0
+          ? `${remInfo.remTC} TC còn lại đạt A+ & cải thiện ${imp.impTC} TC`
+          : `Cải thiện ${imp.impTC} TC lên A+`,
+      coursesNote: `Cải thiện: ${impNote}`,
       sub: "",
     };
   });

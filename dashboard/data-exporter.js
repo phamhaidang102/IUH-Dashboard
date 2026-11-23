@@ -106,6 +106,8 @@
       if (subjects.length === 0) return;
 
       let semTC = 0;
+      let semTotalTC = 0;
+      let semPassedTC = 0;
       let semSum10 = 0;
       let semSum4 = 0;
 
@@ -115,6 +117,9 @@
         const he4 = sub.diem4 !== null && sub.diem4 !== undefined ? Number(sub.diem4) : null;
         const isExcluded = Boolean(sub.isExcludedFromGPA);
         const isDat = Boolean(sub.isDat);
+
+        semTotalTC += soTC;
+        if (isDat) semPassedTC += soTC;
 
         if (he10 === null || isNaN(he10) || he4 === null || isNaN(he4)) return;
 
@@ -151,21 +156,47 @@
         }
       });
 
-      const sGpa10 = semTC > 0 ? (Math.round((semSum10 / semTC) * 100) / 100).toFixed(2) : "0.00";
-      const sGpa4 = semTC > 0 ? (Math.round((semSum4 / semTC) * 100) / 100).toFixed(2) : "0.00";
-      const cGpa10 = cumTC > 0 ? (Math.round((cumSum10 / cumTC) * 100) / 100).toFixed(2) : "0.00";
-      const cGpa4 = cumTC > 0 ? (Math.round((cumSum4 / cumTC) * 100) / 100).toFixed(2) : "0.00";
+      const hasFinalGrades = semTC > 0;
+      const sGpa10 = hasFinalGrades
+        ? (Math.round((semSum10 / semTC) * 100) / 100).toFixed(2)
+        : "—";
+      const sGpa4 = hasFinalGrades
+        ? (Math.round((semSum4 / semTC) * 100) / 100).toFixed(2)
+        : "—";
+      const sXl = hasFinalGrades
+        ? typeof getXepLoaiHocLuc === "function"
+          ? getXepLoaiHocLuc(parseFloat(sGpa4))
+          : ""
+        : "Chưa có điểm";
+
+      const hasCumGrades = cumTC > 0;
+      const cGpa10 = hasCumGrades
+        ? (Math.round((cumSum10 / cumTC) * 100) / 100).toFixed(2)
+        : "—";
+      const cGpa4 = hasCumGrades
+        ? (Math.round((cumSum4 / cumTC) * 100) / 100).toFixed(2)
+        : "—";
+      const cXl = hasCumGrades
+        ? typeof getXepLoaiHocLuc === "function"
+          ? getXepLoaiHocLuc(parseFloat(cGpa4))
+          : ""
+        : "—";
       totalTCDatOverall = cumTCDat;
 
       semesterReports.push({
         semesterName: sem.semesterName || "Học kỳ",
         subjects,
+        totalSubjects: subjects.length,
+        semTotalTC,
+        semPassedTC,
+        semGpaTC: semTC,
+        hasFinalGrades,
         sGpa10,
         sGpa4,
-        sXl: typeof getXepLoaiHocLuc === "function" ? getXepLoaiHocLuc(parseFloat(sGpa4)) : "",
+        sXl,
         cGpa10,
         cGpa4,
-        cXl: typeof getXepLoaiHocLuc === "function" ? getXepLoaiHocLuc(parseFloat(cGpa4)) : "",
+        cXl,
       });
     });
 
@@ -357,27 +388,28 @@
         extractCodes(raw).forEach((code) => {
           const ref = courseMap[code];
           const refName = ref?.TenMonHoc ? ` - ${ref.TenMonHoc}` : "";
-          parts.push(`${code}${refName} (${label})`);
+          parts.push(`• ${code}${refName} (${label})`);
         });
       };
-      add(hp.HocPhanTienQuyet, "b: Tiên quyết");
-      add(hp.HocPhanTruoc, "a: Học trước");
-      add(hp.HocPhanSongHanh, "c: Song hành");
-      return parts.length > 0 ? parts.join("; ") : "—";
+      add(hp.HocPhanTienQuyet, "Tiên quyết");
+      add(hp.HocPhanTruoc, "Học trước");
+      add(hp.HocPhanSongHanh, "Song hành");
+      return parts.length > 0 ? parts.join("\n") : "—";
     };
 
     const formatReverseDepsText = (hp) => {
       const deps = getRevDeps(hp);
       if (deps.length === 0) return "—";
       return deps
-        .map((d) => `${d.code}${d.tenMH ? ` - ${d.tenMH}` : ""} (HK ${d.hocKy}, ${d.type})`)
-        .join("; ");
+        .map((d) => `• ${d.code}${d.tenMH ? ` - ${d.tenMH}` : ""} (HK ${d.hocKy}, ${d.type})`)
+        .join("\n");
     };
 
     let doneCount = 0;
     let totalCount = 0;
     let computedTotalTC = 0;
     const rows = [];
+    const semesters = [];
     const eligibleCourses = [];
     const seenEligible = new Set();
 
@@ -385,6 +417,7 @@
       const soHK = hk.HocKy || "?";
       const hkTc = Number(hk.SoTinChiHocKy || 0);
       let hkCoursesTc = 0;
+      const semRows = [];
 
       const processList = (list, isBB) => {
         (list || []).forEach((hp) => {
@@ -409,22 +442,26 @@
           const statusText = passed ? "Đã đạt" : isStudying ? "Đang học" : "Chưa học";
           const revDeps = getRevDeps(hp);
 
-          rows.push({
+          const rowObj = {
             hocKy: `HK ${soHK}`,
             hocKyNum: parseInt(soHK, 10) || 99,
             nhom: isBB ? "Bắt buộc" : "Tự chọn",
             isBatBuoc: isBB,
             maMH,
-            tenMH: `${hp.TenMonHoc || ""}${hp.KhongTinhDiemTBC ? " (*)" : ""}`,
+            tenMH: `${hp.TenMonHoc || ""}${hp.KhongTinhDiemTBC ? " (Không tính GPA)" : ""}`,
             maHP,
             soTC: tc,
+            tcLT: split.tcLT,
+            tcTH: split.tcTH,
             tcText: `${tc} (${split.tcLT}LT/${split.tcTH}TH)`,
             prereqText: formatDepsText(hp),
             reverseText: formatReverseDepsText(hp),
             statusText,
             passed,
             isStudying,
-          });
+          };
+          rows.push(rowObj);
+          semRows.push(rowObj);
 
           // Kiểm tra môn chưa học có đủ điều kiện học ngay không
           if (!passed && !isStudying) {
@@ -449,7 +486,7 @@
             extractCodes(hp.HocPhanSongHanh).forEach((code) => {
               const ref = courseMap[code];
               if (ref && !isHpTakenOrStudying(ref)) {
-                songHanhNotes.push(`Song hành cùng ${code} - ${ref.TenMonHoc || ""}`);
+                songHanhNotes.push(`${code} - ${ref.TenMonHoc || ""}`);
               }
             });
 
@@ -462,12 +499,19 @@
                 tenMH: hp.TenMonHoc || "",
                 maHP,
                 soTC: tc,
-                tcText: `${tc} (${split.tcLT}LT/${split.tcTH}TH)`,
+                tcLT: split.tcLT,
+                tcTH: split.tcTH,
                 nhom: isBB ? "Bắt buộc" : "Tự chọn",
                 isBatBuoc: isBB,
                 unlockCount: revDeps.length,
-                unlockText: revDeps.length > 0 ? `${revDeps.length} môn: ${revDeps.map((d) => d.tenMH || d.code).join(", ")}` : "—",
-                note: songHanhNotes.length > 0 ? `Cần ĐK song hành: ${songHanhNotes.join("; ")}` : "Đủ điều kiện đăng ký ngay",
+                unlockText:
+                  revDeps.length > 0
+                    ? revDeps.map((d) => `• ${d.tenMH || d.code} (HK ${d.hocKy})`).join("\n")
+                    : "—",
+                note:
+                  songHanhNotes.length > 0
+                    ? `Cần ĐK song hành:\n${songHanhNotes.map((s) => `• ${s}`).join("\n")}`
+                    : "Đủ điều kiện đăng ký ngay",
               });
             }
           }
@@ -476,7 +520,15 @@
 
       processList(hk.HocPhanBatBuoc, true);
       processList(hk.HocPhanTuChon, false);
-      computedTotalTC += hkTc > 0 ? hkTc : hkCoursesTc;
+      const effectiveHkTc = hkTc > 0 ? hkTc : hkCoursesTc;
+      computedTotalTC += effectiveHkTc;
+      if (semRows.length > 0) {
+        semesters.push({
+          hocKy: `Học kỳ ${soHK}`,
+          soTcHK: effectiveHkTc,
+          rows: semRows,
+        });
+      }
     });
 
     eligibleCourses.sort((a, b) => {
@@ -491,6 +543,7 @@
       doneCount,
       totalCount,
       rows,
+      semesters,
       eligibleCourses,
     };
   }
@@ -631,9 +684,9 @@
         rowScheds
           .map(
             (s) =>
-              `T${s.col === 8 ? "CN" : s.col} (T${s.start}-${s.end}${s.isLT === false ? " TH" : " LT"}${s.phong ? `, ${s.phong}` : ""})`,
+              `Thứ ${s.col === 8 ? "CN" : s.col}: Tiết ${s.start}-${s.end} (${s.isLT === false ? "TH" : "LT"}${s.phong ? `, P.${s.phong}` : ""})`,
           )
-          .join("; ") || "Chưa có chi tiết tiết học";
+          .join("\n") || "Chưa có chi tiết tiết học";
 
       classRows.push({
         stt: stt++,
@@ -642,7 +695,9 @@
         tenMon: r.TenMonHoc || "",
         lop: r.LopDuKien || r.LopHocDuKien || "—",
         lich: schedSummary,
-        tcText: `${soTC} (${split.tcLT}LT/${split.tcTH}TH)`,
+        soTC,
+        tcLT: split.tcLT,
+        tcTH: split.tcTH,
         nhomTH: r.MaNhomThucHanh != null && Number(r.MaNhomThucHanh) > 0 ? `Tổ ${r.MaNhomThucHanh}` : "—",
         hocPhi: fee,
         trangThai: r.TrangThaiLopHocPhan || r.TrangThaiLHP || "Đã đăng ký",
@@ -661,9 +716,9 @@
       const schedSummary = (item.schedules || [])
         .map(
           (s) =>
-            `T${s.col === 8 ? "CN" : s.col} (T${s.start}-${s.end}${s.isLT === false ? " TH" : " LT"}${s.phong ? `, ${s.phong}` : ""})`,
+            `Thứ ${s.col === 8 ? "CN" : s.col}: Tiết ${s.start}-${s.end} (${s.isLT === false ? "TH" : "LT"}${s.phong ? `, P.${s.phong}` : ""})`,
         )
-        .join("; ");
+        .join("\n");
 
       const warnings = [];
       if (typeof checkScheduleConflicts === "function") {
@@ -694,10 +749,12 @@
         tenMon: item.tenMonHoc || "",
         lop: item.lopDuKien || "Dự kiến",
         lich: schedSummary,
-        tcText: `${soTC} (${split.tcLT}LT/${split.tcTH}TH)`,
+        soTC,
+        tcLT: split.tcLT,
+        tcTH: split.tcTH,
         nhomTH: item.nhomTH ? `Tổ ${item.nhomTH}` : "—",
         hocPhi: fee,
-        trangThai: warnings.length > 0 ? `⚠️ ${warnings.join(" | ")}` : "Hợp lệ",
+        trangThai: warnings.length > 0 ? warnings.map((w) => `⚠️ ${w}`).join("\n") : "Hợp lệ",
         hasWarning: warnings.length > 0,
       });
     });
@@ -707,7 +764,7 @@
     for (let t = 1; t <= 15; t++) {
       const startTime = EXPORT_TIET_TIME[t] || "";
       const endTime = EXPORT_TIET_TIME[t + 1] || "";
-      const row = [`Tiết ${t} (${startTime}-${endTime})`];
+      const row = [`Tiết ${t}\n${startTime} - ${endTime}`];
       for (let col = 2; col <= 8; col++) {
         const matches = combinedSchedules.filter(
           (ev) => Number(ev.col) === col && t >= Number(ev.start) && t <= Number(ev.end),
@@ -719,11 +776,12 @@
           const parts = matches.map((ev) => {
             const tag = ev.statusType === "planned" ? "[Dự kiến]" : "[Đã ĐK]";
             const loai = ev.isLT === false ? `TH${ev.nhomTH ? ` Tổ ${ev.nhomTH}` : ""}` : "LT";
-            const phong = ev.phong ? ` | P.${ev.phong}` : "";
-            const gv = ev.giangVien ? ` | GV: ${ev.giangVien}` : "";
-            return `${isConflict ? "⚠️ TRÙNG: " : ""}${tag} ${ev.tenMon} (${loai}, T${ev.start}-${ev.end}${phong}${gv})`;
+            const line1 = `${isConflict ? "⚠️ TRÙNG LỊCH\n" : ""}${tag} ${ev.tenMon}`;
+            const line2 = `${loai} • Tiết ${ev.start}-${ev.end}${ev.phong ? ` • P.${ev.phong}` : ""}`;
+            const line3 = ev.giangVien ? `GV: ${ev.giangVien}` : "";
+            return [line1, line2, line3].filter(Boolean).join("\n");
           });
-          row.push(parts.join("\n"));
+          row.push(parts.join("\n---\n"));
         }
       }
       timetableRows.push(row);
@@ -788,22 +846,40 @@
           rows: [
             ["Thời điểm xuất dữ liệu", nowStr],
             [
-              "Tín chỉ tích lũy / Tổng yêu cầu",
-              gradeData
-                ? `${gradeAnalysis.creditCurrent}/${gradeAnalysis.creditTotal} TC (Tính GPA: ${gradeAnalysis.finalCumTC} TC)`
-                : "Chưa có dữ liệu bảng điểm",
+              "Tín chỉ đã đạt",
+              gradeData ? `${gradeAnalysis.creditCurrent} TC` : "Chưa có dữ liệu",
             ],
             [
-              "GPA tích lũy (Hệ 10 / Hệ 4)",
-              gradeData
-                ? `${gradeAnalysis.overallGpa10} / ${gradeAnalysis.overallGpa4} — Xếp loại: ${gradeAnalysis.overallRank}`
-                : "—",
+              "Tổng tín chỉ yêu cầu toàn khóa",
+              gradeData ? `${gradeAnalysis.creditTotal} TC` : "—",
             ],
             [
-              "Thống kê môn học",
-              gradeData
-                ? `${gradeAnalysis.totalUniqueCourses} môn (${gradeAnalysis.passedCount} đạt, ${gradeAnalysis.failedCount} chưa đạt)`
-                : "—",
+              "Tín chỉ tính GPA",
+              gradeData ? `${gradeAnalysis.finalCumTC} TC` : "—",
+            ],
+            [
+              "GPA tích lũy (Hệ 10)",
+              gradeData ? gradeAnalysis.overallGpa10 : "—",
+            ],
+            [
+              "GPA tích lũy (Hệ 4)",
+              gradeData ? gradeAnalysis.overallGpa4 : "—",
+            ],
+            [
+              "Xếp loại học lực hiện tại",
+              gradeData ? gradeAnalysis.overallRank : "—",
+            ],
+            [
+              "Tổng số môn đã có điểm",
+              gradeData ? `${gradeAnalysis.totalUniqueCourses} môn` : "—",
+            ],
+            [
+              "Số môn đã đạt",
+              gradeData ? `${gradeAnalysis.passedCount} môn` : "—",
+            ],
+            [
+              "Số môn chưa đạt",
+              gradeData ? `${gradeAnalysis.failedCount} môn` : "—",
             ],
           ],
         });
@@ -825,12 +901,13 @@
                 ? `Theo CTK: còn ${calc.remInfo.remTC} TC / ${calc.remInfo.remainingCourses.length} môn tính GPA`
                 : `Ước lượng: còn ${calc.remInfo.remTC} TC`
             })`,
-            columns: ["Xếp loại", "GPA tối thiểu", "Mục tiêu cần đạt", "Trạng thái"],
+            columns: ["Xếp loại", "GPA tối thiểu", "Trạng thái", "Tín chỉ cần đạt", "Quy đổi số môn (CTK)"],
             rows: targetRows.map((r) => [
               r.name,
               `>= ${r.minGpa.toFixed(2)}`,
-              r.primary,
               r.achieved ? "Đã đạt" : "Chưa đạt",
+              r.creditsNote || r.primary,
+              r.coursesNote || "—",
             ]),
             rowStyles: targetRows.map((r) =>
               r.achieved || r.status === "achieved"
@@ -854,7 +931,9 @@
               "Mã MH",
               "Tên môn học",
               "Mã HP",
-              "TC (LT/TH)",
+              "Tổng TC",
+              "TC LT",
+              "TC TH",
               "Nhóm",
               "Mở khóa cho môn sau",
               "Ghi chú điều kiện",
@@ -867,12 +946,14 @@
                     c.maMH,
                     c.tenMH,
                     c.maHP,
-                    c.tcText,
+                    c.soTC,
+                    c.tcLT,
+                    c.tcTH,
                     c.nhom,
                     c.unlockText,
                     c.note,
                   ])
-                : [["—", "—", "—", "Không còn môn chưa học nào đủ điều kiện hoặc đã học hết CTK.", "—", "—", "—", "—", "—"]],
+                : [["—", "—", "—", "Không còn môn chưa học nào đủ điều kiện hoặc đã học hết CTK.", "—", "—", "—", "—", "—", "—", "—"]],
             rowStyles: ctkAnalysis.eligibleCourses.map((c) =>
               c.isBatBuoc ? "normal" : "muted",
             ),
@@ -894,21 +975,63 @@
       });
     }
 
-    // 2. SHEET / MỤC 2: KẾT QUẢ HỌC TẬP CHI TIẾT
+    // 2. SHEET / MỤC 2: KẾT QUẢ HỌC TẬP CHI TIẾT (TÁCH RIÊNG BẢNG TỔNG KẾT & TỪNG HỌC KỲ)
     if (includeGrades) {
-      const gradeRows = [];
-      const gradeRowStyles = [];
+      const gradeBlocks = [];
 
       if (gradeAnalysis.semesterReports.length > 0) {
-        gradeAnalysis.semesterReports.forEach((sem) => {
-          sem.subjects.forEach((sub) => {
-            const statusLabel = sub.isDat
-              ? sub.isExcludedFromGPA
-                ? "Đạt (Không tính GPA)"
-                : "Đạt"
-              : "Chưa đạt";
-            gradeRows.push([
-              sem.semesterName,
+        gradeBlocks.push({
+          type: "table",
+          title: "2.0. Tổng kết Điểm trung bình theo từng Học kỳ",
+          columns: [
+            "STT",
+            "Học kỳ",
+            "Số môn",
+            "TC đăng ký",
+            "TC đạt",
+            "TB HK (Hệ 10)",
+            "TB HK (Hệ 4)",
+            "Xếp loại HK",
+            "TB Tích lũy (Hệ 10)",
+            "TB Tích lũy (Hệ 4)",
+            "Xếp loại Tích lũy",
+          ],
+          rows: gradeAnalysis.semesterReports.map((sem, idx) => [
+            idx + 1,
+            sem.semesterName,
+            sem.totalSubjects,
+            sem.semTotalTC,
+            sem.semPassedTC,
+            sem.sGpa10,
+            sem.sGpa4,
+            sem.sXl || "—",
+            sem.cGpa10,
+            sem.cGpa4,
+            sem.cXl || "—",
+          ]),
+          rowStyles: gradeAnalysis.semesterReports.map((sem) =>
+            sem.hasFinalGrades ? "normal" : "info",
+          ),
+        });
+
+        gradeAnalysis.semesterReports.forEach((sem, semIdx) => {
+          const semRows = [];
+          const semRowStyles = [];
+
+          sem.subjects.forEach((sub, subIdx) => {
+            const hasScore = sub.diem10 !== null && sub.diem10 !== undefined && !isNaN(Number(sub.diem10));
+            let statusLabel = "Đang học / Chưa có điểm";
+            let rowStyle = "info";
+            if (sub.isDat) {
+              statusLabel = sub.isExcludedFromGPA ? "Đạt (Không tính GPA)" : "Đạt";
+              rowStyle = "success";
+            } else if (hasScore) {
+              statusLabel = "Chưa đạt";
+              rowStyle = "danger";
+            }
+
+            semRows.push([
+              subIdx + 1,
               sub.maHP || "",
               sub.tenHP || "",
               sub.soTC ?? "",
@@ -922,44 +1045,21 @@
               sub.xepLoai || "—",
               statusLabel,
             ]);
-            gradeRowStyles.push(sub.isDat ? "success" : "danger");
+            semRowStyles.push(rowStyle);
           });
 
-          gradeRows.push([
-            sem.semesterName,
-            "—",
-            `TỔNG KẾT ${sem.semesterName.toUpperCase()}`,
-            "—",
-            `TB HK (10): ${sem.sGpa10}`,
-            `TB HK (4): ${sem.sGpa4} (${sem.sXl})`,
-            "—",
-            "—",
-            `TL (10): ${sem.cGpa10}`,
-            `TL (4): ${sem.cGpa4}`,
-            "—",
-            sem.cXl || "—",
-            "Tổng kết kỳ",
-          ]);
-          gradeRowStyles.push("summary");
-        });
-      } else {
-        gradeRows.push(["—", "—", "Chưa có dữ liệu bảng điểm.", "", "", "", "", "", "", "", "", "", ""]);
-        gradeRowStyles.push("normal");
-      }
+          const footerText = sem.hasFinalGrades
+            ? `Tổng kết ${sem.semesterName}: Đạt ${sem.semPassedTC}/${sem.semTotalTC} TC  •  TB Học kỳ: ${sem.sGpa10} (Hệ 10) / ${sem.sGpa4} (Hệ 4 — ${sem.sXl})  •  TB Tích lũy: ${sem.cGpa10} (Hệ 10) / ${sem.cGpa4} (Hệ 4 — ${sem.cXl})`
+            : `Tổng kết ${sem.semesterName}: ${sem.totalSubjects} môn (${sem.semTotalTC} TC) — Chưa có điểm tổng kết  •  TB Tích lũy hiện tại: ${sem.cGpa10} (Hệ 10) / ${sem.cGpa4} (Hệ 4 — ${sem.cXl})`;
 
-      sections.push({
-        id: "grades",
-        sheetName: "2. Ket qua hoc tap",
-        title: "PHẦN 2: KẾT QUẢ HỌC TẬP CHI TIẾT TỪNG HỌC KỲ",
-        blocks: [
-          {
+          gradeBlocks.push({
             type: "table",
-            title: `Bảng điểm sinh viên (${gradeAnalysis.creditCurrent}/${gradeAnalysis.creditTotal} TC — GPA 4: ${gradeAnalysis.overallGpa4})`,
+            title: `2.${semIdx + 1}. ${sem.semesterName} (${sem.totalSubjects} môn — ${sem.semTotalTC} TC)`,
             columns: [
-              "Học kỳ",
+              "STT",
               "Mã HP",
               "Tên môn học",
-              "TC",
+              "Số TC",
               "Thường kỳ",
               "Thực hành",
               "GK",
@@ -970,85 +1070,106 @@
               "Xếp loại",
               "Kết quả",
             ],
-            rows: gradeRows,
-            rowStyles: gradeRowStyles,
-          },
-        ],
+            rows: semRows,
+            rowStyles: semRowStyles,
+            footerText,
+          });
+        });
+      } else {
+        gradeBlocks.push({
+          type: "kv",
+          title: "Bảng điểm sinh viên",
+          rows: [["Trạng thái", "Chưa có dữ liệu bảng điểm."]],
+        });
+      }
+
+      sections.push({
+        id: "grades",
+        sheetName: "2. Ket qua hoc tap",
+        title: "PHẦN 2: KẾT QUẢ HỌC TẬP CHI TIẾT TỪNG HỌC KỲ",
+        blocks: gradeBlocks,
       });
     }
 
-    // 3. SHEET / MỤC 3: CHƯƠNG TRÌNH KHUNG
+    // 3. SHEET / MỤC 3: CHƯƠNG TRÌNH KHUNG (TÁCH RIÊNG TỪNG HỌC KỲ)
     if (includeCtk) {
-      const ctkRows = ctkAnalysis.hasCtk
-        ? ctkAnalysis.rows.map((r, idx) => [
-            idx + 1,
-            r.hocKy,
-            r.nhom,
-            r.maMH,
-            r.tenMH,
-            r.maHP,
-            r.tcText,
-            r.prereqText,
-            r.reverseText,
-            r.statusText,
-          ])
-        : [["—", "—", "—", "—", "Chưa có dữ liệu Chương trình khung.", "—", "—", "—", "—", "—"]];
+      const ctkBlocks = [];
+      if (ctkAnalysis.hasCtk && ctkAnalysis.semesters.length > 0) {
+        ctkBlocks.push({
+          type: "kv",
+          title: "3.0. Tóm tắt Chương trình khung",
+          rows: [
+            ["Tổng số tín chỉ yêu cầu", `${ctkAnalysis.requiredTC} TC`],
+            ["Số môn đã hoàn thành", `${ctkAnalysis.doneCount} / ${ctkAnalysis.totalCount} môn`],
+          ],
+        });
 
-      const ctkRowStyles = ctkAnalysis.hasCtk
-        ? ctkAnalysis.rows.map((r) =>
-            r.passed ? "success" : r.isStudying ? "info" : "normal",
-          )
-        : ["normal"];
+        ctkAnalysis.semesters.forEach((sem, idx) => {
+          ctkBlocks.push({
+            type: "table",
+            title: `3.${idx + 1}. ${sem.hocKy} (Tổng: ${sem.soTcHK} TC — ${sem.rows.length} môn)`,
+            columns: [
+              "STT",
+              "Nhóm",
+              "Mã MH",
+              "Tên môn học",
+              "Mã HP",
+              "Tổng TC",
+              "TC LT",
+              "TC TH",
+              "Điều kiện cần học (a/b/c)",
+              "Mở khóa cho môn sau",
+              "Trạng thái",
+            ],
+            rows: sem.rows.map((r, rIdx) => [
+              rIdx + 1,
+              r.nhom,
+              r.maMH,
+              r.tenMH,
+              r.maHP,
+              r.soTC,
+              r.tcLT,
+              r.tcTH,
+              r.prereqText,
+              r.reverseText,
+              r.statusText,
+            ]),
+            rowStyles: sem.rows.map((r) =>
+              r.passed ? "success" : r.isStudying ? "info" : "normal",
+            ),
+          });
+        });
+      } else {
+        ctkBlocks.push({
+          type: "kv",
+          title: "Chương trình khung",
+          rows: [["Trạng thái", "Chưa có dữ liệu Chương trình khung."]],
+        });
+      }
 
       sections.push({
         id: "ctk",
         sheetName: "3. Chuong trinh khung",
         title: "PHẦN 3: CHƯƠNG TRÌNH KHUNG ĐÀO TẠO",
-        blocks: [
-          {
-            type: "table",
-            title: ctkAnalysis.hasCtk
-              ? `Chương trình khung (Tổng yêu cầu: ${ctkAnalysis.requiredTC} TC — Đã đạt: ${ctkAnalysis.doneCount}/${ctkAnalysis.totalCount} môn)`
-              : "Chương trình khung (Chưa có dữ liệu)",
-            columns: [
-              "STT",
-              "Học kỳ",
-              "Nhóm",
-              "Mã MH",
-              "Tên môn học",
-              "Mã HP",
-              "TC (LT/TH)",
-              "Điều kiện cần học (a/b/c)",
-              "Là ĐK của môn sau",
-              "Trạng thái",
-            ],
-            rows: ctkRows,
-            rowStyles: ctkRowStyles,
-          },
-        ],
+        blocks: ctkBlocks,
       });
     }
 
-    // 4. SHEET / MỤC 4: LỊCH HỌC DỰ KIẾN (KHÔNG CÓ CLIPBOARD)
+    // 4. SHEET / MỤC 4: LỊCH HỌC DỰ KIẾN (TÁCH RÕ TỪNG CHỈ SỐ, KHÔNG CÓ CLIPBOARD)
     if (includeLhp) {
       const lhpBlocks = [
         {
           type: "kv",
-          title: `4.1. Tổng hợp Tín chỉ & Học phí dự kiến — ${lhpAnalysis.dotText} (Không bao gồm Clipboard chưa xếp lớp)`,
+          title: `4.1. Tổng hợp Tín chỉ & Học phí — ${lhpAnalysis.dotText}`,
           rows: [
-            ["Đợt đăng ký / Học kỳ", `${lhpAnalysis.dotText} (idDot=${lhpAnalysis.dotStr})`],
-            [
-              "Số lớp trên lịch",
-              `${lhpAnalysis.regCount} lớp Đã ĐK chính thức + ${lhpAnalysis.plannedScheduledCount} lớp Dự kiến đã xếp lịch`,
-            ],
-            [
-              "Tổng tín chỉ trên lịch",
-              `${lhpAnalysis.summary.totalTC} TC (${lhpAnalysis.summary.totalLT} LT + ${lhpAnalysis.summary.totalTH} TH)`,
-            ],
-            [
-              "Học phí Đã ĐK / Dự kiến thêm",
-              `${expFormatMoney(lhpAnalysis.summary.regFee)} / +${expFormatMoney(lhpAnalysis.summary.planFee)}`,
-            ],
+            ["Đợt đăng ký / Học kỳ", lhpAnalysis.dotText],
+            ["Số lớp đã đăng ký chính thức", `${lhpAnalysis.regCount} lớp (${lhpAnalysis.summary.regTC} TC)`],
+            ["Số lớp dự kiến đã xếp lịch", `${lhpAnalysis.plannedScheduledCount} lớp (${lhpAnalysis.summary.planTC} TC)`],
+            ["Tổng số tín chỉ trên lịch", `${lhpAnalysis.summary.totalTC} TC`],
+            ["Tổng tín chỉ Lý thuyết", `${lhpAnalysis.summary.totalLT} TC`],
+            ["Tổng tín chỉ Thực hành", `${lhpAnalysis.summary.totalTH} TC`],
+            ["Học phí đã đăng ký", expFormatMoney(lhpAnalysis.summary.regFee)],
+            ["Học phí dự kiến xếp thêm", expFormatMoney(lhpAnalysis.summary.planFee)],
             ["Tổng học phí ước tính", expFormatMoney(lhpAnalysis.summary.totalFee)],
           ],
         },
@@ -1078,9 +1199,11 @@
             "Tên môn học",
             "Lớp dự kiến",
             "Lịch học chi tiết",
-            "TC (LT/TH)",
+            "Tổng TC",
+            "TC LT",
+            "TC TH",
             "Nhóm TH",
-            "Học phí",
+            "Học phí (VNĐ)",
             "Trạng thái / Cảnh báo",
           ],
           rows:
@@ -1092,12 +1215,14 @@
                   c.tenMon,
                   c.lop,
                   c.lich,
-                  c.tcText,
+                  c.soTC,
+                  c.tcLT,
+                  c.tcTH,
                   c.nhomTH,
                   expFormatMoney(c.hocPhi),
                   c.trangThai,
                 ])
-              : [["—", "—", "—", "Chưa có lớp Đã ĐK hoặc lớp Dự kiến nào được xếp trên lịch.", "—", "—", "—", "—", "—", "—"]],
+              : [["—", "—", "—", "Chưa có lớp Đã ĐK hoặc lớp Dự kiến nào được xếp trên lịch.", "—", "—", "—", "—", "—", "—", "—", "—"]],
           rowStyles:
             lhpAnalysis.classRows.length > 0
               ? lhpAnalysis.classRows.map((c) =>
@@ -1353,7 +1478,7 @@
   }
 
   function buildWorksheetXml(section) {
-    const sheetRows = [];
+    const pendingRows = [];
     const merges = [];
     const colMaxLen = {};
 
@@ -1363,35 +1488,27 @@
     );
 
     const pushRow = (values, styleIdx, mergeAll = false) => {
-      const rNum = sheetRows.length + 1;
-      const cells = values.map((val, cIdx) => {
-        const ref = `${colIndexToLetter(cIdx)}${rNum}`;
-        const strVal = val === null || val === undefined ? "" : String(val);
-        if (!mergeAll) {
+      const rNum = pendingRows.length + 1;
+      if (!mergeAll) {
+        values.forEach((val, cIdx) => {
+          const strVal = val === null || val === undefined ? "" : String(val);
           const longestLine = strVal
             .split("\n")
             .reduce((m, line) => Math.max(m, line.length), 0);
-          colMaxLen[cIdx] = Math.max(colMaxLen[cIdx] || 8, Math.min(48, longestLine));
-        }
-        if (typeof val === "number" && Number.isFinite(val)) {
-          return `<c r="${ref}" s="${styleIdx}"><v>${val}</v></c>`;
-        }
-        return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t xml:space="preserve">${escapeXml(strVal)}</t></is></c>`;
-      });
-
-      if (mergeAll && maxCols > 1) {
-        for (let cIdx = values.length; cIdx < maxCols; cIdx++) {
-          const ref = `${colIndexToLetter(cIdx)}${rNum}`;
-          cells.push(`<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t></t></is></c>`);
-        }
+          colMaxLen[cIdx] = Math.max(colMaxLen[cIdx] || 6, Math.min(44, longestLine));
+        });
+      } else if (maxCols > 1) {
         merges.push(`A${rNum}:${colIndexToLetter(maxCols - 1)}${rNum}`);
       }
+      pendingRows.push({ rNum, values, styleIdx, mergeAll, blank: false });
+    };
 
-      sheetRows.push(`<row r="${rNum}">${cells.join("")}</row>`);
+    const pushBlankRow = () => {
+      pendingRows.push({ rNum: pendingRows.length + 1, blank: true });
     };
 
     pushRow([section.title], 1, true);
-    sheetRows.push(`<row r="${sheetRows.length + 1}"/>`);
+    pushBlankRow();
 
     section.blocks.forEach((block) => {
       pushRow([block.title], 3, true);
@@ -1404,14 +1521,58 @@
           const xf = mapRowStyleToXf(block.rowStyles?.[idx]);
           pushRow(r, xf, false);
         });
+        if (block.footerText) {
+          pushRow([block.footerText], 6, true);
+        }
       }
-      sheetRows.push(`<row r="${sheetRows.length + 1}"/>`);
+      pushBlankRow();
     });
 
-    const colsXml = Array.from({ length: maxCols }, (_, i) => {
-      const w = Math.max(12, Math.min(50, (colMaxLen[i] || 14) + 4));
-      return `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`;
-    }).join("");
+    const colWidths = Array.from({ length: maxCols }, (_, i) =>
+      Math.max(9, Math.min(46, (colMaxLen[i] || 12) + 3)),
+    );
+    const totalColsWidth = colWidths.reduce((s, w) => s + w, 0);
+
+    const colsXml = colWidths
+      .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
+      .join("");
+
+    const sheetRowsXml = pendingRows
+      .map((rowMeta) => {
+        if (rowMeta.blank) {
+          return `<row r="${rowMeta.rNum}" ht="12" customHeight="1"/>`;
+        }
+        const { rNum, values, styleIdx, mergeAll } = rowMeta;
+        let maxLines = 1;
+
+        const cells = values.map((val, cIdx) => {
+          const ref = `${colIndexToLetter(cIdx)}${rNum}`;
+          const strVal = val === null || val === undefined ? "" : String(val);
+          const availW = mergeAll
+            ? Math.max(30, totalColsWidth - 4)
+            : Math.max(7, colWidths[cIdx] - 2);
+          const lineCount = strVal
+            .split("\n")
+            .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / availW)), 0);
+          if (lineCount > maxLines) maxLines = lineCount;
+
+          if (typeof val === "number" && Number.isFinite(val)) {
+            return `<c r="${ref}" s="${styleIdx}"><v>${val}</v></c>`;
+          }
+          return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t xml:space="preserve">${escapeXml(strVal)}</t></is></c>`;
+        });
+
+        if (mergeAll && maxCols > 1) {
+          for (let cIdx = values.length; cIdx < maxCols; cIdx++) {
+            const ref = `${colIndexToLetter(cIdx)}${rNum}`;
+            cells.push(`<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t></t></is></c>`);
+          }
+        }
+
+        const rowHeight = Math.max(mergeAll ? 24 : 20, maxLines * 15 + 7);
+        return `<row r="${rNum}" ht="${rowHeight}" customHeight="1">${cells.join("")}</row>`;
+      })
+      .join("");
 
     const mergesXml =
       merges.length > 0
@@ -1423,7 +1584,7 @@
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <cols>${colsXml}</cols>
-  <sheetData>${sheetRows.join("")}</sheetData>
+  <sheetData>${sheetRowsXml}</sheetData>
   ${mergesXml}
 </worksheet>`;
   }
@@ -1566,11 +1727,15 @@
               })
               .join("");
 
+            const footerRowHtml = block.footerText
+              ? `<tr><td colspan="${block.columns.length}" class="exp-table-footer-cell" style="background:#eff6ff;color:#1e3a8a;font-weight:700;padding:8px 10px;border-top:2px solid #2563eb;">${expEscapeHtml(block.footerText)}</td></tr>`
+              : "";
+
             return `
               <h3 style="margin:14px 0 6px; font-size:13px; color:#1e40af;">${expEscapeHtml(block.title)}</h3>
               <table class="exp-doc-table">
                 <thead><tr>${ths}</tr></thead>
-                <tbody>${trs}</tbody>
+                <tbody>${trs}${footerRowHtml}</tbody>
               </table>`;
           })
           .join("");
@@ -1724,7 +1889,7 @@
       ),
       makeBadge(
         lhpCount > 0,
-        `Lịch dự kiến (${model.dotText})`,
+        `Lịch học dự kiến (${model.dotText})`,
         lhpCount > 0
           ? `${model.lhpAnalysis.regCount} ĐK + ${model.lhpAnalysis.plannedScheduledCount} dự kiến`
           : "Chưa có lớp trên lịch",
@@ -1789,12 +1954,16 @@
           })
           .join("");
 
+        const footerRowHtml = block.footerText
+          ? `<tr><td colspan="${block.columns.length}" class="exp-table-footer-cell">${expEscapeHtml(block.footerText)}</td></tr>`
+          : "";
+
         return `
           <div class="exp-sheet-block-title">${expEscapeHtml(block.title)}</div>
           <div class="table-scroll">
             <table class="exp-excel-table">
               <thead><tr>${ths}</tr></thead>
-              <tbody>${rowsHtml}</tbody>
+              <tbody>${rowsHtml}${footerRowHtml}</tbody>
             </table>
           </div>`;
       })

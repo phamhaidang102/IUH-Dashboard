@@ -1198,6 +1198,22 @@ tr.modified-row input.edit-input {
     font-weight: 700;
 }
 
+.exp-excel-table td.exp-table-footer-cell {
+    background: rgba(59, 130, 246, 0.12);
+    color: #e2e8f0;
+    font-weight: 700;
+    padding: 9px 12px;
+    border-top: 2px solid var(--primary);
+}
+
+.exp-word-paper .exp-doc-table td.exp-table-footer-cell {
+    background: #eff6ff;
+    color: #1e3a8a;
+    font-weight: 700;
+    padding: 8px 10px;
+    border-top: 2px solid #2563eb;
+}
+
 .exp-word-paper {
     background: #ffffff;
     color: #0f172a;
