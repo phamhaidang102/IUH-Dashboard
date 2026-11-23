@@ -902,14 +902,16 @@ function computeRemainingCtkGpaCourses(
     0,
     (Number(fallbackTotalCredits) || 130) - Math.max(Number(progressCurrent) || 0, rawCumTC),
   );
+  const splitEst = splitCredits3And2(estRemNewTC);
   const syntheticCourses = [...retakeCourses];
-  let left = estRemNewTC;
-  while (left >= 3) {
+  for (let i = 0; i < (splitEst.counts[3] || 0); i++) {
     syntheticCourses.push({ tc: 3, isSynthetic: true });
-    left -= 3;
   }
-  if (left > 0) {
-    syntheticCourses.push({ tc: left, isSynthetic: true });
+  for (let i = 0; i < (splitEst.counts[2] || 0); i++) {
+    syntheticCourses.push({ tc: 2, isSynthetic: true });
+  }
+  for (let i = 0; i < (splitEst.counts[1] || 0); i++) {
+    syntheticCourses.push({ tc: 1, isSynthetic: true });
   }
   const remTC = syntheticCourses.reduce((sum, c) => sum + c.tc, 0);
   return {
@@ -924,7 +926,30 @@ function computeRemainingCtkGpaCourses(
 }
 
 /**
- * Quy đổi targetTC thành tổ hợp (x môn 3TC, y môn 2TC, ...) dựa trên các môn thực tế còn lại trong CTK.
+ * Tách nhanh targetTC thành tổ hợp x môn 3 TC, y môn 2 TC khớp chính xác 100% số tín chỉ.
+ */
+function splitCredits3And2(targetTC) {
+  const t = Math.max(0, Math.round(Number(targetTC) || 0));
+  if (t === 0) return { text: "", actualTC: 0, counts: {} };
+  if (t === 1) return { text: "1 môn 1 TC", actualTC: 1, counts: { 1: 1 } };
+
+  let x = Math.floor(t / 3);
+  while (x >= 0 && (t - 3 * x) % 2 !== 0) {
+    x--;
+  }
+  const y = (t - 3 * x) / 2;
+  const counts = {};
+  if (x > 0) counts[3] = x;
+  if (y > 0) counts[2] = y;
+
+  const parts = [];
+  if (x > 0) parts.push(`${x} môn 3 TC`);
+  if (y > 0) parts.push(`${y} môn 2 TC`);
+  return { text: parts.join(", "), actualTC: t, counts };
+}
+
+/**
+ * Quy đổi targetTC thành tổ hợp (x môn 3 TC, y môn 2 TC, ...) dựa trên các môn thực tế còn lại trong CTK.
  */
 function decomposeCreditsToCourseBreakdown(targetTC, courses) {
   const list = Array.isArray(courses) ? courses.filter((c) => Number(c.tc || 0) > 0) : [];
@@ -935,8 +960,8 @@ function decomposeCreditsToCourseBreakdown(targetTC, courses) {
       .map((k) => Number(k))
       .sort((a, b) => b - a)
       .filter((tc) => countsObj[tc] > 0)
-      .map((tc) => `${countsObj[tc]} môn ${tc}TC`)
-      .join(" + ");
+      .map((tc) => `${countsObj[tc]} môn ${tc} TC`)
+      .join(", ");
 
   const totalAvailTC = list.reduce((s, c) => s + Number(c.tc || 0), 0);
   if (targetTC >= totalAvailTC) {
@@ -946,6 +971,11 @@ function decomposeCreditsToCourseBreakdown(targetTC, courses) {
       allCounts[tc] = (allCounts[tc] || 0) + 1;
     });
     return { text: formatCounts(allCounts), actualTC: totalAvailTC, counts: allCounts };
+  }
+
+  // Nếu là danh sách ước lượng (chưa tải CTK), tách trực tiếp 3 TC và 2 TC khớp chính xác targetTC
+  if (list.every((c) => c.isSynthetic)) {
+    return splitCredits3And2(targetTC);
   }
 
   // Ưu tiên chọn môn 3TC, 2TC, 4TC, 1TC để tổ hợp dễ đọc
@@ -982,20 +1012,16 @@ function decomposeCreditsToCourseBreakdown(targetTC, courses) {
     }
   }
 
-  let bestSum = -1;
-  for (let s = targetTC; s <= maxSum; s++) {
-    if (dp[s]) {
-      bestSum = s;
-      break;
-    }
+  // Nếu trong CTK có tổ hợp khớp đúng targetTC thì dùng ngay, nếu không thì phân tách chuẩn 3 TC / 2 TC khớp đúng targetTC
+  if (dp[targetTC]) {
+    return {
+      text: formatCounts(dp[targetTC].used),
+      actualTC: targetTC,
+      counts: dp[targetTC].used,
+    };
   }
-  if (bestSum < 0) return { text: "", actualTC: 0, counts: {} };
 
-  return {
-    text: formatCounts(dp[bestSum].used),
-    actualTC: bestSum,
-    counts: dp[bestSum].used,
-  };
+  return splitCredits3And2(targetTC);
 }
 
 function findImprovementCoursesForDeficit(deficitPoints, globalHistory, targetGrade4 = 4.0) {
@@ -1052,122 +1078,89 @@ function computeGraduationTargetRows(
     { key: "tb", name: "Trung bình", minGpa: 2.0, cssClass: "tier-tb" },
   ];
 
-  const rows = TIERS.map((tier) => {
+  const allRows = TIERS.map((tier) => {
     if (totalGpaTC <= 0) {
       return {
         ...tier,
+        achieved: false,
         status: "empty",
         primary: "Chưa có dữ liệu tín chỉ",
         sub: "",
       };
     }
 
-    const neededPoints = tier.minGpa * totalGpaTC - remInfo.effectiveCumSum4;
-
-    if (remInfo.remTC === 0) {
-      if (currentGpa4 >= tier.minGpa - 1e-9) {
-        return {
-          ...tier,
-          status: "achieved",
-          primary: `✅ Đã đạt (GPA ${currentGpa4.toFixed(2)})`,
-          sub: "Đã hoàn thành các môn tính GPA trong CTK",
-        };
-      }
-      const deficit = tier.minGpa * totalGpaTC - remInfo.effectiveCumSum4;
-      const imp = findImprovementCoursesForDeficit(deficit, globalHistory, 4.0);
+    if (currentGpa4 >= tier.minGpa - 1e-9) {
       return {
         ...tier,
-        status: "improve",
-        primary: `⚠️ Cần cải thiện ~${imp.impTC} TC lên A+ (4.0)`,
-        sub: imp.breakdownText ? `⇒ ${imp.breakdownText}` : "Cần học cải thiện môn điểm thấp",
-      };
-    }
-
-    if (neededPoints <= 0) {
-      return {
-        ...tier,
+        achieved: true,
         status: "achieved",
-        primary: "✅ Đã chắc chắn đạt mốc",
-        sub: `Điểm tích lũy hiện tại đã vượt sàn tốt nghiệp ${tier.minGpa.toFixed(2)}`,
+        primary: `✅ Đã đạt (GPA ${currentGpa4.toFixed(2)})`,
+        sub: "",
       };
     }
 
-    const minAvgRem = neededPoints / remInfo.remTC;
-
-    if (minAvgRem > 4.0 + 1e-6) {
-      const deficit = neededPoints - remInfo.remTC * 4.0;
-      const imp = findImprovementCoursesForDeficit(deficit, globalHistory, 4.0);
-      const remPart = decomposeCreditsToCourseBreakdown(remInfo.remTC, remInfo.remainingCourses);
+    if (cumTC === 0) {
       return {
         ...tier,
-        status: "improve",
-        primary: `⚠️ ${remInfo.remTC} TC còn lại đạt A+ & cải thiện ${imp.impTC} TC`,
-        sub: `Cải thiện: ${imp.breakdownText || imp.impTC + " TC"} lên A+${remPart.text ? ` • Còn học: ${remPart.text}` : ""}`,
+        achieved: false,
+        status: "target",
+        primary: `Cần đạt điểm TB từ ${tier.minGpa.toFixed(2)} trở lên`,
+        sub: "",
       };
     }
 
-    if (minAvgRem <= 1.0 + 1e-6) {
-      const allRem = decomposeCreditsToCourseBreakdown(remInfo.remTC, remInfo.remainingCourses);
+    const T = tier.minGpa;
+    const maxGpaAtA = (remInfo.effectiveCumSum4 + 3.8 * remInfo.remTC) / totalGpaTC;
+    const maxGpaAtAPlus = (remInfo.effectiveCumSum4 + 4.0 * remInfo.remTC) / totalGpaTC;
+
+    // 1. Có thể kéo GPA chạm mốc T bằng điểm A (3.8) trong số tín chỉ còn lại
+    if (remInfo.remTC > 0 && maxGpaAtA >= T - 1e-9) {
+      const rawK = Math.ceil((T * cumTC - cumSum4) / (3.8 - T) - 1e-9);
+      const k = Math.min(remInfo.remTC, Math.max(1, rawK));
+      const breakdown = decomposeCreditsToCourseBreakdown(k, remInfo.remainingCourses);
       return {
         ...tier,
-        status: "safe",
-        primary: `✅ Qua hết ${remInfo.remTC} TC còn lại (≥ D / 1.0)`,
-        sub: allRem.text ? `Gồm: ${allRem.text}` : "",
+        achieved: false,
+        status: "target",
+        primary: `Cần ${k} tín chỉ đạt A ➜ ${breakdown.text}`,
+        sub: "",
       };
     }
 
-    let highGrade = 3.8;
-    let highLabel = "A";
-    let baseGrade = 3.0;
-    let baseLabel = "B";
-    if (minAvgRem > 3.8) {
-      highGrade = 4.0;
-      highLabel = "A+";
-      baseGrade = 3.5;
-      baseLabel = "B+";
-    } else if (minAvgRem > 3.0) {
-      highGrade = 3.8;
-      highLabel = "A";
-      baseGrade = 3.0;
-      baseLabel = "B";
-    } else if (minAvgRem > 2.5) {
-      highGrade = 3.5;
-      highLabel = "B+";
-      baseGrade = 2.0;
-      baseLabel = "C";
-    } else if (minAvgRem > 2.0) {
-      highGrade = 3.0;
-      highLabel = "B";
-      baseGrade = 2.0;
-      baseLabel = "C";
-    } else {
-      highGrade = 2.0;
-      highLabel = "C";
-      baseGrade = 1.0;
-      baseLabel = "D";
+    // 2. Cần điểm A+ (4.0) trong số tín chỉ còn lại để chạm mốc T
+    if (remInfo.remTC > 0 && maxGpaAtAPlus >= T - 1e-9) {
+      const rawK4 = Math.ceil((T * cumTC - cumSum4) / (4.0 - T) - 1e-9);
+      const k4 = Math.min(remInfo.remTC, Math.max(1, rawK4));
+      const breakdown4 = decomposeCreditsToCourseBreakdown(k4, remInfo.remainingCourses);
+      return {
+        ...tier,
+        achieved: false,
+        status: "target",
+        primary: `Cần ${k4} tín chỉ đạt A+ ➜ ${breakdown4.text}`,
+        sub: "",
+      };
     }
 
-    const rawNeededHighTC = Math.ceil(
-      (neededPoints - remInfo.remTC * baseGrade) / (highGrade - baseGrade) - 1e-9,
-    );
-    const neededHighTC = Math.min(remInfo.remTC, Math.max(1, rawNeededHighTC));
-    const breakdown = decomposeCreditsToCourseBreakdown(neededHighTC, remInfo.remainingCourses);
-    const prefixIcon = currentGpa4 >= tier.minGpa ? "🟢 " : "";
-    const coversAllRemaining = breakdown.actualTC >= remInfo.remTC;
-
+    // 3. Kể cả học hết môn còn lại đạt A+ vẫn chưa đủ -> cần học cải thiện thêm môn điểm thấp
+    const deficit = T * totalGpaTC - (remInfo.effectiveCumSum4 + 4.0 * remInfo.remTC);
+    const imp = findImprovementCoursesForDeficit(deficit, globalHistory, 4.0);
+    const impNote = imp.breakdownText || `${imp.impTC} TC`;
     return {
       ...tier,
-      status: currentGpa4 >= tier.minGpa ? "on_track" : "target",
-      primary: coversAllRemaining
-        ? `${prefixIcon}Cần toàn bộ ${remInfo.remTC} TC đạt ${highLabel} (${highGrade.toFixed(1)})${breakdown.text ? ` ⇒ ${breakdown.text}` : ""}`
-        : `${prefixIcon}Cần ${neededHighTC} TC đạt ${highLabel} (${highGrade.toFixed(1)})${breakdown.text ? ` ⇒ ${breakdown.text}` : ""}`,
-      sub: coversAllRemaining
-        ? `TB ${remInfo.remTC} TC còn lại ≥ ${minAvgRem.toFixed(2)}`
-        : `Các TC còn lại ≥ ${baseLabel} (${baseGrade.toFixed(1)}) • TB ${remInfo.remTC} TC còn lại ≥ ${minAvgRem.toFixed(2)}`,
+      achieved: false,
+      status: "improve",
+      primary:
+        remInfo.remTC > 0
+          ? `⚠️ Cần ${remInfo.remTC} TC còn lại đạt A+ & cải thiện ${imp.impTC} TC (${impNote})`
+          : `⚠️ Cần học cải thiện ${imp.impTC} TC lên A+ (${impNote})`,
+      sub: "",
     };
   });
 
-  return { remInfo, currentGpa4, totalGpaTC, rows };
+  // Ẩn các mốc GPA hiện tại đã đạt
+  const rows = allRows.filter((r) => !r.achieved);
+
+  return { remInfo, currentGpa4, totalGpaTC, rows, allRows };
 }
 
 function renderGraduationTargets(cumTC, cumSum4, globalHistory) {
@@ -1191,24 +1184,34 @@ function renderGraduationTargets(cumTC, cumSum4, globalHistory) {
   if (badgeEl) {
     if (calc.remInfo.hasCtk) {
       badgeEl.classList.add("is-ctk");
-      badgeEl.textContent = `CTK: Còn ${calc.remInfo.remTC} TC (${calc.remInfo.remainingCourses.length} môn GPA)`;
+      badgeEl.textContent = `CTK: Còn ${calc.remInfo.remTC} TC (${calc.remInfo.remainingCourses.length} môn)`;
     } else {
       badgeEl.classList.remove("is-ctk");
-      badgeEl.textContent = `Ước lượng: Còn ${calc.remInfo.remTC} TC (Chưa có CTK)`;
+      badgeEl.textContent = `Ước lượng: Còn ${calc.remInfo.remTC} TC`;
     }
   }
   if (syncBtn) {
     syncBtn.style.display = calc.remInfo.hasCtk ? "none" : "inline-flex";
   }
 
+  if (calc.rows.length === 0) {
+    container.innerHTML = `
+      <div class="grad-tier-row tier-xs grad-tier-celebrate">
+        <div class="grad-tier-badge">
+          <span class="grad-tier-name">🏆 Xuất sắc</span>
+          <span class="grad-tier-min">GPA ${escapeGradHtml(calc.currentGpa4.toFixed(2))}</span>
+        </div>
+        <div class="grad-tier-detail">
+          <span class="tier-ok">Bạn đã đạt mức xếp loại cao nhất!</span>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
   container.innerHTML = calc.rows
     .map((r) => {
-      const primaryClass =
-        r.status === "achieved" || r.status === "safe"
-          ? "tier-ok"
-          : r.status === "improve"
-          ? "tier-warn"
-          : "";
+      const primaryClass = r.status === "improve" ? "tier-warn" : "";
       return `
         <div class="grad-tier-row ${r.cssClass}">
           <div class="grad-tier-badge">
@@ -1217,7 +1220,6 @@ function renderGraduationTargets(cumTC, cumSum4, globalHistory) {
           </div>
           <div class="grad-tier-detail">
             <span class="${primaryClass}">${escapeGradHtml(r.primary)}</span>
-            ${r.sub ? `<span class="tier-sub">${escapeGradHtml(r.sub)}</span>` : ""}
           </div>
         </div>
       `;

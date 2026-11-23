@@ -793,8 +793,12 @@ tr.modified-row input.edit-input {
    CARD MỤC TIÊU XẾP LOẠI TỐT NGHIỆP (KẾT HỢP CTK)
    ============================================================ */
 .stat-card.grad-target-card {
-    padding: 16px 18px;
-    gap: 10px;
+    padding: 18px 20px;
+    gap: 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    height: 100%;
 }
 
 .grad-target-header {
@@ -843,41 +847,44 @@ tr.modified-row input.edit-input {
 }
 
 .grad-target-list {
+    flex: 1;
     width: 100%;
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 10px;
+    justify-content: stretch;
 }
 
 .grad-target-empty {
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--text-muted);
     padding: 12px 0;
 }
 
 .grad-tier-row {
+    flex: 1;
     display: grid;
-    grid-template-columns: 112px 1fr;
+    grid-template-columns: 120px 1fr;
     align-items: center;
-    gap: 10px;
-    padding: 7px 10px;
-    border-radius: 8px;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 10px;
     background: rgba(15, 23, 42, 0.5);
-    border: 1px solid rgba(148, 163, 184, 0.14);
+    border: 1px solid rgba(148, 163, 184, 0.16);
 }
 
 .grad-tier-badge {
     display: inline-flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 1px;
-    font-size: 12px;
+    gap: 2px;
+    font-size: 14px;
     font-weight: 700;
     line-height: 1.25;
 }
 
 .grad-tier-min {
-    font-size: 10.5px;
+    font-size: 11.5px;
     font-weight: 600;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
@@ -889,8 +896,9 @@ tr.modified-row input.edit-input {
 .grad-tier-row.tier-tb .grad-tier-name { color: #fbbf24; }
 
 .grad-tier-detail {
-    font-size: 12px;
-    line-height: 1.4;
+    font-size: 13.5px;
+    font-weight: 500;
+    line-height: 1.45;
     color: var(--text-main);
 }
 

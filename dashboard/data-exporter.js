@@ -817,6 +817,7 @@
             gradeAnalysis.creditTotal,
             gradeAnalysis.creditCurrent,
           );
+          const targetRows = calc.allRows || calc.rows;
           overviewBlocks.push({
             type: "table",
             title: `1.2. Mục tiêu Xếp loại Tốt nghiệp (${
@@ -824,15 +825,15 @@
                 ? `Theo CTK: còn ${calc.remInfo.remTC} TC / ${calc.remInfo.remainingCourses.length} môn tính GPA`
                 : `Ước lượng: còn ${calc.remInfo.remTC} TC`
             })`,
-            columns: ["Xếp loại", "GPA tối thiểu", "Số môn & Tín chỉ cần đạt", "Chi tiết duy trì"],
-            rows: calc.rows.map((r) => [
+            columns: ["Xếp loại", "GPA tối thiểu", "Mục tiêu cần đạt", "Trạng thái"],
+            rows: targetRows.map((r) => [
               r.name,
               `>= ${r.minGpa.toFixed(2)}`,
               r.primary,
-              r.sub || "—",
+              r.achieved ? "Đã đạt" : "Chưa đạt",
             ]),
-            rowStyles: calc.rows.map((r) =>
-              r.status === "achieved" || r.status === "safe"
+            rowStyles: targetRows.map((r) =>
+              r.achieved || r.status === "achieved"
                 ? "success"
                 : r.status === "improve"
                 ? "danger"
