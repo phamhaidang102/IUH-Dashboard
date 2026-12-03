@@ -2,6 +2,9 @@ _ignored_files/
 .ignored_files/
 ignored_files/
 
+# Local DKHP Mock Simulator (Development only)
+mock-dkhp/
+
 # Graphify outputs & cache
 graphify-out/
 .graphify/

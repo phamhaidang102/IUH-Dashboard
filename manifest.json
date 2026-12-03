@@ -7,12 +7,23 @@
     "storage",
     "alarms",
     "tabs",
-    "declarativeNetRequestWithHostAccess"
+    "declarativeNetRequest"
   ],
   "host_permissions": [
     "*://sv.iuh.edu.vn/*",
-    "*://dkhp.iuh.edu.vn/*"
+    "*://dkhp.iuh.edu.vn/*",
+    "http://localhost:3080/*",
+    "http://127.0.0.1:3080/*"
   ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "ruleset_1",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
   "background": {
     "service_worker": "background.js"
   },
@@ -33,7 +44,11 @@
       "js": ["survey_agent.js"]
     },
     {
-      "matches": ["*://dkhp.iuh.edu.vn/*"],
+      "matches": [
+        "*://dkhp.iuh.edu.vn/*",
+        "http://localhost:3080/*",
+        "http://127.0.0.1:3080/*"
+      ],
       "js": ["dkhp_agent.js"]
     }
   ],
