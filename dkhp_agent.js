@@ -29,6 +29,7 @@
 
   // State của Agent trên trang DKHP
   let _agentPlannedByDot = {};
+  let _agentDataByDot = {};
   let _agentSelectedDot = "64";
   let _agentHinhThuc = "1";
   let _agentAutoPickOpenClass = true;
@@ -38,6 +39,8 @@
   let _agentStatusByCourseKey = {}; // { [key]: { state: 'idle'|'running'|'ok'|'wait'|'err', msg: string } }
   let _agentMinimized = false;
   let _agentSniperToggling = false;
+  let _agentActiveProfile = null; // { mssv, hoTen, idSv, updatedAt }
+  let _agentProfileReconcileTail = Promise.resolve();
   const _agentInstanceId = "agent_" + Math.random().toString(36).substring(2, 9);
 
   // ---- Bảo vệ phiên: hàng đợi request, đếm lỗi liên tiếp, khóa sniper dùng chung ----
@@ -1069,6 +1072,26 @@
 
     panel.style.width = "410px";
 
+    const regRowsInDot = _agentDataByDot[_agentSelectedDot]?.rows || [];
+    const isItemAlreadyRegInDot = (item) => {
+      const hp = String(item.maHocPhan || "").trim();
+      const mh = String(item.maMonHoc || "").trim();
+      const lhp = String(item.maLHP || "").trim();
+      const ten = removeVietnameseTones(String(item.tenMonHoc || "").trim());
+      return regRowsInDot.some((r) => {
+        const rLhp = String(r.MaLopHocPhan || r.MaLHP || "").trim();
+        const rPrefix = rLhp.length >= 10 ? rLhp.substring(0, 10) : "";
+        const rMh = rLhp.length >= 10 ? rLhp.substring(4, 10) : "";
+        const rTen = removeVietnameseTones(String(r.TenMonHoc || "").trim());
+        return (
+          (lhp && rLhp && lhp === rLhp) ||
+          (hp && rPrefix && hp === rPrefix) ||
+          (mh && rMh && mh === rMh) ||
+          (ten && rTen && ten === rTen)
+        );
+      });
+    };
+
     const rowsHtml =
       list.length === 0
         ? `<div style="padding:18px; text-align:center; color:#94a3b8;">
@@ -1078,10 +1101,12 @@
         : list
             .map((item) => {
               const key = getCourseKey(item);
-              const st = _agentStatusByCourseKey[key] || {
-                state: "idle",
-                msg: "⏸️ Chờ lệnh",
-              };
+              const alreadyReg = isItemAlreadyRegInDot(item);
+              const st =
+                _agentStatusByCourseKey[key] ||
+                (alreadyReg
+                  ? { state: "wait", msg: "⇄ Ướm đổi (Đã ĐK)" }
+                  : { state: "idle", msg: "⏸️ Chờ lệnh" });
               const isRealLhp =
                 item.maLHP &&
                 item.maLHP !== item.maMonHoc &&
@@ -1089,7 +1114,7 @@
               return `
                 <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px; border-bottom:1px solid rgba(255,255,255,0.06); background:rgba(30,41,59,0.5);">
                   <label style="display:flex; align-items:flex-start; gap:7px; cursor:pointer; flex:1; min-width:0; margin:0; font-weight:normal;">
-                    <input type="checkbox" class="iuh-agent-item-chk" data-key="${escapeHtml(key)}" checked style="margin-top:3px; accent-color:#3b82f6;" />
+                    <input type="checkbox" class="iuh-agent-item-chk" data-key="${escapeHtml(key)}" ${alreadyReg ? "" : "checked"} style="margin-top:3px; accent-color:#3b82f6;" />
                     <div style="min-width:0;">
                       <div style="font-weight:700; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(item.tenMonHoc)}">
                         ${escapeHtml(item.tenMonHoc)}
@@ -1110,13 +1135,19 @@
 
     panel.innerHTML = `
       <div style="background:linear-gradient(135deg, #1e293b, #0f172a); padding:11px 14px; border-bottom:1px solid #334155; display:flex; justify-content:space-between; align-items:center;">
-        <div style="display:flex; align-items:center; gap:7px;">
-          <span style="font-size:16px;">🚀</span>
-          <div>
-            <div style="font-weight:800; font-size:13px; color:#f8fafc;">IUH Auto-ĐKHP Assistant</div>
-            <div style="font-size:10.5px; color:#38bdf8;">Đồng bộ trực tiếp với Clipboard (${list.length} môn)</div>
+          <div style="display:flex; align-items:center; gap:7px; min-width:0;">
+            <span style="font-size:16px;">🚀</span>
+            <div style="min-width:0;">
+              <div style="font-weight:800; font-size:13px; color:#f8fafc;">IUH Auto-ĐKHP Assistant</div>
+              <div style="font-size:10.5px; color:#38bdf8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                ${
+                  _agentActiveProfile?.mssv
+                    ? `👤 ${escapeHtml(_agentActiveProfile.mssv)}${_agentActiveProfile.hoTen ? ` · ${escapeHtml(_agentActiveProfile.hoTen)}` : ""} (${list.length} môn)`
+                    : `Đồng bộ trực tiếp với Clipboard (${list.length} môn)`
+                }
+              </div>
+            </div>
           </div>
-        </div>
         <button id="iuh-agent-min-btn" type="button" style="background:transparent; border:1px solid #475569; color:#cbd5e1; border-radius:6px; padding:2px 8px; font-size:11px; cursor:pointer;">Thu gọn ▼</button>
       </div>
 
@@ -1170,6 +1201,25 @@
         _agentAutoPickOpenClass = !!e.target.checked;
       });
 
+    const sniperSecEl = panel.querySelector("#iuh-agent-sniper-sec");
+    if (sniperSecEl) {
+      const syncSniperSec = () => {
+        const val = parseInt(sniperSecEl.value, 10);
+        if (!isNaN(val) && val > 0) {
+          _agentSniperIntervalSec = Math.max(AGENT_SNIPER_MIN_SEC, val);
+        }
+      };
+      sniperSecEl.addEventListener("input", syncSniperSec);
+      sniperSecEl.addEventListener("change", () => {
+        const val = parseInt(sniperSecEl.value, 10);
+        _agentSniperIntervalSec = Math.max(
+          AGENT_SNIPER_MIN_SEC,
+          val || AGENT_SNIPER_MIN_SEC
+        );
+        sniperSecEl.value = String(_agentSniperIntervalSec);
+      });
+    }
+
     panel
       .querySelector("#iuh-agent-btn-fast")
       ?.addEventListener("click", () => runBatchDirectAjax(false));
@@ -1183,32 +1233,1045 @@
       ?.addEventListener("click", () => runDomClickAutomation());
   }
 
-  async function initDkhpAgent() {
-    // Trích xuất thụ động _iDSV từ inline script trên trang /DangKyHocPhan (nếu có) để lưu vào storage
+  function scrapeLopDaDK() {
+    const table = document.getElementById("lopDaDK");
+    if (!table) return [];
+    const trs = table.querySelectorAll("tbody tr");
+    if (trs.length === 0) return [];
+
+    const rows = [];
+    trs.forEach((tr) => {
+      const tds = tr.querySelectorAll("td");
+      if (tds.length < 3) return;
+
+      // Trích xuất mã ID mã hóa và tổ thực hành từ hàm XemLichHoc('...', nhomTH)
+      const xemMatch = tr.innerHTML.match(/XemLichHoc\s*\(\s*['"]([^'"]+)['"]\s*,\s*(\d+)\s*\)/i);
+      const idEncrypted = xemMatch ? xemMatch[1] : "";
+      const nhomFromXem = xemMatch ? parseInt(xemMatch[2], 10) : 0;
+
+      // Cột chuẩn IUH DKHP:
+      // Col 0: Thao tác (XemLichHoc), Col 1: STT, Col 2: Mã LHP, Col 3: Tên môn học
+      // Col 4: Lớp DK, Col 5: Số TC, Col 6: Nhóm TH, Col 7: Học phí, Col 10: Trạng thái ĐK, Col 11: Ngày ĐK, Col 12: Trạng thái LHP
+      let maLHP = tds[2] ? tds[2].textContent.trim() : "";
+      let tenMon = tds[3] ? tds[3].textContent.trim() : "";
+      let lopDuKien = tds[4] ? tds[4].textContent.trim() : "";
+      let soTC = tds[5] ? parseInt(tds[5].textContent.trim(), 10) || 0 : 0;
+      let maNhomTH = tds[6] && tds[6].textContent.trim() ? parseInt(tds[6].textContent.trim(), 10) || 0 : nhomFromXem;
+      let hocPhi = tds[7] ? parseInt(tds[7].textContent.replace(/[,.]/g, "").trim(), 10) || 0 : 0;
+      let trangThaiDK = tds[10] ? tds[10].textContent.trim() : "";
+      let ngayDK = tds[11] ? tds[11].textContent.trim() : "";
+      let trangThaiLHP = tds[12] ? tds[12].textContent.trim() : "Đã đăng ký";
+
+      // Fallback quét tự do nếu cấu trúc bảng bị xê dịch
+      if (!maLHP || !tenMon) {
+        tds.forEach((td, idx) => {
+          const txt = td.textContent.trim();
+          const m12 = txt.match(/\b\d{10,12}\b/);
+          if (m12 && !maLHP) maLHP = m12[0];
+          if (!tenMon && idx >= 1 && idx <= 3 && txt.length > 4 && !/^\d+$/.test(txt)) tenMon = txt;
+          if (/^\d{1,2}$/.test(txt) && Number(txt) > 0 && Number(txt) <= 12 && soTC === 0 && idx >= 2 && idx <= 5) soTC = Number(txt);
+          if (txt.toLowerCase().includes("nhóm") || txt.toLowerCase().includes("tổ")) {
+            const tm = txt.match(/\d+/);
+            if (tm && !maNhomTH) maNhomTH = Number(tm[0]);
+          }
+          const feeMatch = txt.replace(/[,.]/g, "").match(/\b\d{6,8}\b/);
+          if (feeMatch && hocPhi === 0) hocPhi = Number(feeMatch[0]);
+          if (txt.match(/^[A-Z0-9]{5,15}$/) && !maLHP.includes(txt) && !lopDuKien && idx >= 2) lopDuKien = txt;
+        });
+      }
+
+      if (maLHP || tenMon) {
+        rows.push({
+          IdLopHocPhanString: idEncrypted,
+          IDLopHocPhanEncrypted: idEncrypted,
+          MaLopHocPhan: maLHP,
+          MaLHP: maLHP,
+          TenMonHoc: tenMon,
+          LopDuKien: lopDuKien,
+          SoTinChi: soTC || 3,
+          MaNhomThucHanh: maNhomTH,
+          HocPhi: hocPhi,
+          TrangThaiDK: trangThaiDK,
+          NgayDangKy: ngayDK,
+          TrangThaiLopHocPhan: trangThaiLHP || "Đã đăng ký",
+        });
+      }
+    });
+
+    if (rows.length > 0) {
+      chrome.storage.local.get("iuh_lhp_data_by_dot", (r) => {
+        const cached = r?.iuh_lhp_data_by_dot || {};
+        const ddkEl = document.getElementById("ddk");
+        const dot =
+          (ddkEl && ddkEl.value ? String(ddkEl.value).trim() : "") ||
+          _agentSelectedDot ||
+          "65";
+        cached[dot] = cached[dot] || { idDot: String(dot), rows: [], schedules: [] };
+        rows.forEach((newR) => {
+          const exIdx = cached[dot].rows.findIndex(
+            (e) => (e.MaLopHocPhan || e.MaLHP) === newR.MaLopHocPhan
+          );
+          if (exIdx >= 0) {
+            cached[dot].rows[exIdx] = { ...cached[dot].rows[exIdx], ...newR };
+          } else {
+            cached[dot].rows.push(newR);
+          }
+        });
+        // Lọc sạch các lịch học cũ nếu nhóm thực hành không khớp
+        if (Array.isArray(cached[dot].schedules)) {
+          cached[dot].schedules = cached[dot].schedules.filter((s) => {
+            const row = cached[dot].rows.find((r) => (r.MaLopHocPhan || r.MaLHP) === s.maLHP);
+            if (!row) return true;
+            if (!s.isLT && row.MaNhomThucHanh > 0 && s.nhomTH != null && Number(s.nhomTH) > 0) {
+              return Number(s.nhomTH) === Number(row.MaNhomThucHanh);
+            }
+            return true;
+          });
+        }
+        chrome.storage.local.set({
+          iuh_lhp_data_by_dot: cached,
+          iuh_lhp_data: cached[dot].rows,
+        });
+      });
+    }
+
+    return rows;
+  }
+
+  function parseAgentRawScheduleList(schedules, tenMon, color, selectedNhomTH = null, extraMeta = {}) {
+    if (!Array.isArray(schedules)) return [];
+    const result = [];
+    const seenSlotKeys = new Set();
+
+    schedules.forEach((sched) => {
+      const lichHoc = sched.LichHoc || "";
+      const phong = sched.Phong || "";
+      const giangVien = sched.GiangVien || "";
+      const rawGroup = sched.NhomThucHanh ?? sched.Nhom ?? sched.NhomTH ?? sched.MaNhom;
+      let nhomTH = rawGroup != null && String(rawGroup).trim() !== "" && !isNaN(Number(rawGroup)) ? Number(rawGroup) : null;
+      if (nhomTH === null && lichHoc) {
+        const gMatch = lichHoc.match(/(?:Nhóm|Tổ)\s*(\d+)/i);
+        if (gMatch) nhomTH = Number(gMatch[1]);
+      }
+      const isLT = sched.IsLyThuyet !== undefined
+        ? Boolean(sched.IsLyThuyet)
+        : (nhomTH === null || nhomTH === 0 || /LT/i.test(lichHoc) || !/\b(TH|Thực hành|Tổ|Nhóm)\b/i.test(lichHoc));
+
+      if (
+        !isLT &&
+        selectedNhomTH != null &&
+        Number(selectedNhomTH) > 0 &&
+        nhomTH != null &&
+        nhomTH > 0 &&
+        nhomTH !== Number(selectedNhomTH)
+      ) {
+        return;
+      }
+
+      if (!lichHoc) return;
+
+      const match = lichHoc.match(/(?:Thứ\s*(\d+)|(CN|Chủ\s*nhật))\s*\(\s*(?:Tiết\s*|T)?(\d+)\s*[-–—]+>?\s*(?:Tiết\s*|T)?(\d+)\s*\)/i);
+      if (match) {
+        let col = 2;
+        if (match[1]) {
+          col = parseInt(match[1], 10);
+        } else if (match[2]) {
+          col = 8;
+        }
+        const start = parseInt(match[3], 10);
+        const end = parseInt(match[4], 10);
+
+        let startDate = null;
+        let endDate = null;
+        const timeStr = String(sched.ThoiGian || sched.TuNgayDenNgay || "");
+        const tuStr = String(sched.TuNgay || "");
+        const denStr = String(sched.DenNgay || "");
+        const dMatches = (timeStr + " " + tuStr + " " + denStr).match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/g);
+        if (dMatches && dMatches.length >= 2) {
+          const p1 = dMatches[0].split("/");
+          const p2 = dMatches[dMatches.length - 1].split("/");
+          startDate = Date.UTC(parseInt(p1[2], 10), parseInt(p1[1], 10) - 1, parseInt(p1[0], 10));
+          endDate = Date.UTC(parseInt(p2[2], 10), parseInt(p2[1], 10) - 1, parseInt(p2[0], 10));
+        }
+
+        const dedupKey = `${col}_${start}_${end}_${isLT ? "LT" : "TH"}_${nhomTH || 0}`;
+        if (seenSlotKeys.has(dedupKey)) return;
+        seenSlotKeys.add(dedupKey);
+
+        result.push({
+          col,
+          start,
+          end,
+          startDate,
+          endDate,
+          tenMon,
+          phong,
+          giangVien,
+          color,
+          isLT,
+          nhomTH,
+          ...extraMeta,
+        });
+      }
+    });
+
+    return result;
+  }
+
+  function getSelectedDotFromDom() {
+    const ddkEl = document.getElementById("ddk");
+    return ddkEl && ddkEl.value ? String(ddkEl.value).trim() : "";
+  }
+
+  function formatDotNetDate(raw) {
+    if (!raw) return "";
+    const str = String(raw).trim();
+    const m = str.match(/\/Date\((\d+)\)\//);
+    if (m) {
+      const d = new Date(parseInt(m[1], 10));
+      if (!isNaN(d.getTime())) {
+        const dd = String(d.getDate()).padStart(2, "0");
+        const mm = String(d.getMonth() + 1).padStart(2, "0");
+        const yyyy = d.getFullYear();
+        return `${dd}/${mm}/${yyyy}`;
+      }
+    }
+    return str;
+  }
+
+  function mapApiRegisteredRows(apiList) {
+    if (!Array.isArray(apiList)) return [];
+    return apiList
+      .filter((item) => item && (item.MaLopHocPhan || item.TenMonHoc || item.IdLopHocPhanString))
+      .map((item) => {
+        const maLHP = String(item.MaLopHocPhan || item.MaLHP || "").trim();
+        const maHP = String(
+          item.MaHocPhan || (maLHP.length >= 10 ? maLHP.substring(0, 10) : "")
+        ).trim();
+        const idEnc = String(
+          item.IdLopHocPhanString || item.IDLopHocPhanEncrypted || ""
+        ).trim();
+        return {
+          IdLopHocPhanString: idEnc,
+          IDLopHocPhanEncrypted: idEnc,
+          IDDangKyHocPhan: item.IDDangKyHocPhan || 0,
+          MaLopHocPhan: maLHP,
+          MaLHP: maLHP,
+          MaHocPhan: maHP,
+          TenMonHoc: String(item.TenMonHoc || "").trim(),
+          LopDuKien: String(item.LopDuKien || "").trim(),
+          SoTinChi: Number(item.SoTinChi || 0) || 3,
+          MaNhomThucHanh:
+            item.MaNhomThucHanh != null ? Number(item.MaNhomThucHanh) || 0 : 0,
+          HocPhi: Number(item.HocPhi || 0) || 0,
+          TrangThaiDK: String(
+            item.TrangThaiDangKy || item.TrangThaiDK || item.TenNguonDangKy || ""
+          ).trim(),
+          NgayDangKy: formatDotNetDate(item.NgayDangKy),
+          TrangThaiLopHocPhan: String(
+            item.TrangThaiLopHocPhan || item.TrangThai || "Đã đăng ký"
+          ).trim(),
+        };
+      });
+  }
+
+  async function agentSyncFullLhp(idDot, forceRefresh = false) {
+    const activeProfile = await ensureAgentStudentProfile(false);
+    const domDot = getSelectedDotFromDom();
+    const targetDot = Number(idDot || domDot || _agentSelectedDot || 65);
+    const dotKey = String(targetDot);
+
+    // 1. Ưu tiên gọi API AJAX chuẩn của trang trường: POST /DangKyHocPhan/GetDanhSachLopHocPhanDaDangKy
+    // Hoạt động đúng ở mọi trang thuộc dkhp.iuh.edu.vn (kể cả ThongTinPortal) và đúng cho mọi idDot
+    let rows = null;
     try {
-      const scripts = document.querySelectorAll("script:not([src])");
+      const apiData = await dkhpFormPost(
+        "/DangKyHocPhan/GetDanhSachLopHocPhanDaDangKy",
+        { idDot: targetDot },
+        15000
+      );
+      if (Array.isArray(apiData)) {
+        rows = mapApiRegisteredRows(apiData);
+      }
+    } catch (err) {
+      console.warn("[DKHP Agent] Lỗi gọi GetDanhSachLopHocPhanDaDangKy:", err);
+    }
+
+    // 2. Fallback sang bóc tách bảng #lopDaDK trên DOM nếu API không trả mảng và DOM khớp idDot
+    if (rows === null && (!domDot || dotKey === domDot)) {
+      rows = scrapeLopDaDK();
+    }
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      if (Array.isArray(rows)) {
+        const emptyStorage = await new Promise((r) =>
+          chrome.storage.local.get("iuh_lhp_data_by_dot", r)
+        );
+        const cachedByDot = emptyStorage?.iuh_lhp_data_by_dot || {};
+        cachedByDot[dotKey] = {
+          idDot: dotKey,
+          rows: [],
+          schedules: [],
+          fetchedAt: Date.now(),
+        };
+        chrome.storage.local.set({
+          iuh_lhp_data_by_dot: cachedByDot,
+          iuh_lhp_data: [],
+        });
+        return {
+          rows: [],
+          schedules: [],
+          emptyConfirmed: true,
+          profile: activeProfile,
+          fetchedAt: Date.now(),
+        };
+      }
+      return {
+        rows: [],
+        schedules: [],
+        syncFailed: true,
+        profile: activeProfile,
+        fetchedAt: Date.now(),
+      };
+    }
+
+    const storageData = await new Promise((r) =>
+      chrome.storage.local.get(["iuh_lhp_class_detail_cache", "iuh_lhp_data_by_dot"], r)
+    );
+    // Giữ nguyên cache các lớp khác (đặc biệt lớp mở trong Clipboard), chỉ làm mới lịch của các lớp thuộc đợt đang sync khi forceRefresh = true
+    const existingDetailCache = storageData?.iuh_lhp_class_detail_cache || {};
+    const classDetailCache = { ...existingDetailCache };
+
+    const LHP_COLORS = [
+      "#3B82F6", "#EF4444", "#10B981", "#F59E0B", "#8B5CF6",
+      "#EC4899", "#06B6D4", "#F97316", "#14B8A6", "#6366F1"
+    ];
+    const allSchedules = [];
+
+    // Tải chi tiết lịch học từng lớp trong ngữ cảnh tab (FIRST-PARTY, cookies tự động đính kèm)
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const idEncrypted = row.IdLopHocPhanString || row.IDLopHocPhanEncrypted || "";
+      const maNhomTH = row.MaNhomThucHanh != null ? Number(row.MaNhomThucHanh) : 0;
+      const tenMon = row.TenMonHoc || "(Không tên)";
+      const maLHP = row.MaLopHocPhan || row.MaLHP || "";
+
+      let rawSchedList = forceRefresh ? null : classDetailCache[idEncrypted];
+      if (!rawSchedList && idEncrypted) {
+        try {
+          const { res: detailRes, text: detailText } = await agentEnqueue(() =>
+            fetchWithTimeout(
+              "/DangKyHocPhan/GetChiTietLopHocPhan",
+              {
+                method: "POST",
+                credentials: "include",
+                headers: {
+                  "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                  "X-Requested-With": "XMLHttpRequest",
+                },
+                body: `idLopHocPhan=${encodeURIComponent(idEncrypted)}&maNhomTH=${encodeURIComponent(maNhomTH)}`,
+              },
+              15000
+            )
+          );
+          if (detailRes && detailRes.ok && detailText) {
+            if (!detailText.includes("<!DOCTYPE") && !detailText.includes("frmLogin")) {
+              const parsed = JSON.parse(detailText);
+              rawSchedList = parsed?.ListLichHoc || (Array.isArray(parsed) ? parsed : []);
+              classDetailCache[idEncrypted] = rawSchedList;
+            }
+          }
+        } catch (e) {
+          console.warn("[DKHP Agent] Lỗi tải chi tiết lớp:", tenMon, e);
+        }
+        if (!rawSchedList && existingDetailCache[idEncrypted]) {
+          rawSchedList = existingDetailCache[idEncrypted];
+        }
+      }
+
+      if (Array.isArray(rawSchedList) && rawSchedList.length > 0) {
+        const parsed = parseAgentRawScheduleList(
+          rawSchedList,
+          tenMon,
+          LHP_COLORS[i % LHP_COLORS.length],
+          maNhomTH,
+          {
+            statusType: "registered",
+            maLHP,
+            maMonHoc: maLHP.length >= 10 ? maLHP.substring(0, 10) : maLHP,
+          }
+        );
+        allSchedules.push(...parsed);
+      }
+    }
+
+    const cachedByDot = storageData?.iuh_lhp_data_by_dot || {};
+    cachedByDot[dotKey] = {
+      idDot: dotKey,
+      rows,
+      schedules: allSchedules,
+      fetchedAt: Date.now(),
+    };
+
+    chrome.storage.local.set({
+      iuh_lhp_data_by_dot: cachedByDot,
+      iuh_lhp_data: rows,
+      iuh_lhp_class_detail_cache: classDetailCache,
+    });
+
+    return {
+      rows,
+      schedules: allSchedules,
+      profile: activeProfile,
+      fetchedAt: Date.now(),
+    };
+  }
+
+  function extractStudentIdentityFromDoc(doc, rawHtml = "") {
+    if (!doc) return { mssv: "", hoTen: "", idSv: "" };
+    if (
+      doc.getElementById("frmLogin") ||
+      doc.getElementById("UserName")
+    ) {
+      return { mssv: "", hoTen: "", idSv: "" };
+    }
+
+    let mssv = "";
+    let hoTen = "";
+    let idSv = "";
+
+    const bcBold = doc.querySelector("#showw-hid li.active b");
+    if (bcBold && /^\d{7,10}$/.test(bcBold.textContent.trim())) {
+      mssv = bcBold.textContent.trim();
+    }
+
+    if (!mssv) {
+      const infoRows = doc.querySelectorAll("#sec_thongtin .info p, .info-account p");
+      for (const p of infoRows) {
+        const txt = (p.textContent || "").trim();
+        if (/MSSV|Mã\s*sinh\s*viên/i.test(txt)) {
+          const valSpan = p.querySelector(".info-account-span");
+          const cand = valSpan ? valSpan.textContent.trim() : "";
+          if (/^\d{7,10}$/.test(cand)) {
+            mssv = cand;
+            break;
+          }
+          const m = txt.match(/\b(\d{7,10})\b/);
+          if (m) {
+            mssv = m[1];
+            break;
+          }
+        }
+      }
+    }
+
+    if (!mssv) {
+      const secTxt = doc.getElementById("sec_thongtin")?.textContent || rawHtml || "";
+      const m = secTxt.match(/MSSV\s*:\s*(\d{7,10})/i);
+      if (m) mssv = m[1].trim();
+    }
+
+    const nameEl = doc.querySelector("#showw .info h3 b, #sec_thongtin .info h3");
+    if (nameEl && nameEl.textContent.trim()) {
+      hoTen = nameEl.textContent.trim().replace(/\s+/g, " ");
+    } else {
+      const shortNameEl = doc.querySelector("#showw-hid a");
+      if (shortNameEl && shortNameEl.textContent.trim()) {
+        hoTen = shortNameEl.textContent.trim();
+      }
+    }
+
+    if (rawHtml) {
+      const mId = rawHtml.match(/var\s+_iDSV\s*=\s*['"](\d+)['"]/);
+      if (mId && mId[1]) idSv = mId[1].trim();
+    }
+    if (!idSv) {
+      const scripts = doc.querySelectorAll("script:not([src])");
       for (const sc of scripts) {
-        const m = (sc.textContent || "").match(/var\s+_iDSV\s*=\s*['"](\d+)['"]/);
-        if (m && m[1]) {
-          chrome.storage.local.set({ iuh_dkhp_idsv: m[1].trim() });
+        const mId = (sc.textContent || "").match(/var\s+_iDSV\s*=\s*['"](\d+)['"]/);
+        if (mId && mId[1]) {
+          idSv = mId[1].trim();
           break;
         }
       }
-    } catch (_) {}
+    }
+
+    return { mssv, hoTen, idSv };
+  }
+
+  function hasNonEmptyPlannerData(localObj) {
+    const planned = localObj?.iuh_lhp_planned_by_dot || {};
+    const hasPlanned = Object.keys(planned).some(
+      (k) => Array.isArray(planned[k]) && planned[k].length > 0
+    );
+    const hasDataByDot = Object.keys(localObj?.iuh_lhp_data_by_dot || {}).length > 0;
+    return hasPlanned || hasDataByDot || Boolean(localObj?.iuh_ctk_data);
+  }
+
+  function reconcileAgentWorkspaceWithMssv(detected) {
+    const run = async () => {
+      if (!detected || !detected.mssv) return _agentActiveProfile;
+      const newMssv = String(detected.mssv).trim();
+      if (!/^\d{7,10}$/.test(newMssv)) return _agentActiveProfile;
+
+      const [local, sync] = await Promise.all([
+        new Promise((r) =>
+          chrome.storage.local.get(
+            [
+              "iuh_lhp_owner_mssv",
+              "iuh_ctk_owner_mssv",
+              "iuh_lhp_profiles_by_mssv",
+              "iuh_lhp_planned_by_dot",
+              "iuh_lhp_data_by_dot",
+              "iuh_lhp_data",
+              "iuh_ctk_data",
+              "iuh_lhp_custom_rates_by_dot",
+              "iuh_lhp_lt_th_overrides",
+              "iuh_dkhp_active_profile",
+              "iuh_dkhp_idsv",
+            ],
+            r
+          )
+        ),
+        new Promise((r) => chrome.storage.sync.get(["iuhUser"], r)),
+      ]);
+
+      const prevOwner = String(local?.iuh_lhp_owner_mssv || "").trim();
+      const syncUser = String(sync?.iuhUser || "").trim();
+      const profiles = { ...(local?.iuh_lhp_profiles_by_mssv || {}) };
+      const existingSnap = profiles[newMssv] || null;
+
+      // 1. Chuyển từ TKSV cũ sang TKSV mới -> Cất dữ liệu TKSV cũ & nạp dữ liệu sạch của TKSV mới
+      if (prevOwner && prevOwner !== newMssv) {
+        stopAgentSniperMode();
+        _agentStatusByCourseKey = {};
+
+        const prevSnap = profiles[prevOwner] || {};
+        const prevProfileMeta =
+          local?.iuh_dkhp_active_profile?.mssv === prevOwner
+            ? local.iuh_dkhp_active_profile
+            : null;
+        profiles[prevOwner] = {
+          ...prevSnap,
+          mssv: prevOwner,
+          hoTen: prevProfileMeta?.hoTen || prevSnap.hoTen || "",
+          idSv: prevProfileMeta?.idSv || prevSnap.idSv || "",
+          plannedByDot: local?.iuh_lhp_planned_by_dot || {},
+          dataByDot: local?.iuh_lhp_data_by_dot || {},
+          ctkData:
+            local?.iuh_ctk_owner_mssv === prevOwner
+              ? local?.iuh_ctk_data || null
+              : prevSnap.ctkData || null,
+          customRatesByDot: local?.iuh_lhp_custom_rates_by_dot || {},
+          ltThOverrides: local?.iuh_lhp_lt_th_overrides || {},
+          updatedAt: Date.now(),
+        };
+
+        const resolvedIdSv = String(detected.idSv || existingSnap?.idSv || "").trim();
+        const resolvedHoTen = String(detected.hoTen || existingSnap?.hoTen || "").trim();
+        const nextPlanned = existingSnap?.plannedByDot || {};
+        const nextDataByDot = existingSnap?.dataByDot || {};
+        const nextCtk = existingSnap?.ctkData || null;
+        const nextRates = existingSnap?.customRatesByDot || {};
+        const nextOverrides = existingSnap?.ltThOverrides || {};
+
+        const nextProfile = {
+          mssv: newMssv,
+          hoTen: resolvedHoTen,
+          idSv: resolvedIdSv,
+          isMock: window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1",
+          origin: window.location.origin,
+          updatedAt: Date.now(),
+        };
+
+        profiles[newMssv] = {
+          ...(existingSnap || {}),
+          ...nextProfile,
+          plannedByDot: nextPlanned,
+          dataByDot: nextDataByDot,
+          ctkData: nextCtk,
+          customRatesByDot: nextRates,
+          ltThOverrides: nextOverrides,
+        };
+
+        await new Promise((r) =>
+          chrome.storage.local.set(
+            {
+              iuh_lhp_owner_mssv: newMssv,
+              iuh_ctk_owner_mssv: nextCtk ? newMssv : "",
+              iuh_lhp_profiles_by_mssv: profiles,
+              iuh_lhp_planned_by_dot: nextPlanned,
+              iuh_lhp_data_by_dot: nextDataByDot,
+              iuh_lhp_data: [],
+              iuh_ctk_data: nextCtk,
+              iuh_lhp_custom_rates_by_dot: nextRates,
+              iuh_lhp_lt_th_overrides: nextOverrides,
+              iuh_lhp_open_courses_by_dot: {},
+              iuh_lhp_open_classes_by_course: {},
+              iuh_dkhp_idsv: resolvedIdSv,
+              iuh_dkhp_active_profile: nextProfile,
+            },
+            r
+          )
+        );
+
+        _agentPlannedByDot = nextPlanned;
+        _agentActiveProfile = nextProfile;
+        renderAgentPanel();
+        return nextProfile;
+      }
+
+      // 2. Dữ liệu chưa gắn nhãn ownerMssv (vừa nâng cấp hoặc clip offline trước khi mở DKHP)
+      if (!prevOwner) {
+        if (hasNonEmptyPlannerData(local)) {
+          if (syncUser && /^\d{7,10}$/.test(syncUser) && syncUser === newMssv) {
+            const resolvedIdSv = String(
+              detected.idSv || local?.iuh_dkhp_idsv || existingSnap?.idSv || ""
+            ).trim();
+            const resolvedHoTen = String(detected.hoTen || existingSnap?.hoTen || "").trim();
+            const nextProfile = {
+              mssv: newMssv,
+              hoTen: resolvedHoTen,
+              idSv: resolvedIdSv,
+              updatedAt: Date.now(),
+            };
+            profiles[newMssv] = {
+              ...(existingSnap || {}),
+              ...nextProfile,
+              plannedByDot: local?.iuh_lhp_planned_by_dot || {},
+              dataByDot: local?.iuh_lhp_data_by_dot || {},
+              ctkData: local?.iuh_ctk_data || null,
+              customRatesByDot: local?.iuh_lhp_custom_rates_by_dot || {},
+              ltThOverrides: local?.iuh_lhp_lt_th_overrides || {},
+            };
+            await new Promise((r) =>
+              chrome.storage.local.set(
+                {
+                  iuh_lhp_owner_mssv: newMssv,
+                  iuh_ctk_owner_mssv: local?.iuh_ctk_data ? newMssv : "",
+                  iuh_lhp_profiles_by_mssv: profiles,
+                  iuh_dkhp_idsv: resolvedIdSv,
+                  iuh_dkhp_active_profile: nextProfile,
+                },
+                r
+              )
+            );
+            _agentActiveProfile = nextProfile;
+            renderAgentPanel();
+            return nextProfile;
+          }
+
+          // Cất dữ liệu chưa rõ chủ vào ngăn riêng (iuhUser hoặc __unassigned__), mở bảng trắng cho newMssv
+          const archiveKey =
+            syncUser && /^\d{7,10}$/.test(syncUser) ? syncUser : "__unassigned__";
+          profiles[archiveKey] = {
+            ...(profiles[archiveKey] || {}),
+            mssv: archiveKey,
+            plannedByDot: local?.iuh_lhp_planned_by_dot || {},
+            dataByDot: local?.iuh_lhp_data_by_dot || {},
+            ctkData: local?.iuh_ctk_data || null,
+            customRatesByDot: local?.iuh_lhp_custom_rates_by_dot || {},
+            ltThOverrides: local?.iuh_lhp_lt_th_overrides || {},
+            updatedAt: Date.now(),
+          };
+        }
+
+        const resolvedIdSv = String(detected.idSv || existingSnap?.idSv || "").trim();
+        const resolvedHoTen = String(detected.hoTen || existingSnap?.hoTen || "").trim();
+        const nextPlanned = existingSnap?.plannedByDot || {};
+        const nextDataByDot = existingSnap?.dataByDot || {};
+        const nextCtk = existingSnap?.ctkData || null;
+        const nextRates = existingSnap?.customRatesByDot || {};
+        const nextOverrides = existingSnap?.ltThOverrides || {};
+        const nextProfile = {
+          mssv: newMssv,
+          hoTen: resolvedHoTen,
+          idSv: resolvedIdSv,
+          isMock: window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1",
+          origin: window.location.origin,
+          updatedAt: Date.now(),
+        };
+
+        profiles[newMssv] = {
+          ...(existingSnap || {}),
+          ...nextProfile,
+          plannedByDot: nextPlanned,
+          dataByDot: nextDataByDot,
+          ctkData: nextCtk,
+          customRatesByDot: nextRates,
+          ltThOverrides: nextOverrides,
+        };
+
+        await new Promise((r) =>
+          chrome.storage.local.set(
+            {
+              iuh_lhp_owner_mssv: newMssv,
+              iuh_ctk_owner_mssv: nextCtk ? newMssv : "",
+              iuh_lhp_profiles_by_mssv: profiles,
+              iuh_lhp_planned_by_dot: nextPlanned,
+              iuh_lhp_data_by_dot: nextDataByDot,
+              iuh_lhp_data: [],
+              iuh_ctk_data: nextCtk,
+              iuh_lhp_custom_rates_by_dot: nextRates,
+              iuh_lhp_lt_th_overrides: nextOverrides,
+              iuh_lhp_open_courses_by_dot: {},
+              iuh_lhp_open_classes_by_course: {},
+              iuh_dkhp_idsv: resolvedIdSv,
+              iuh_dkhp_active_profile: nextProfile,
+            },
+            r
+          )
+        );
+        _agentPlannedByDot = nextPlanned;
+        _agentActiveProfile = nextProfile;
+        renderAgentPanel();
+        return nextProfile;
+      }
+
+      // 3. Cùng một TKSV (prevOwner === newMssv): cập nhật bổ sung hoTen / _iDSV
+      const prevActive =
+        local?.iuh_dkhp_active_profile?.mssv === newMssv
+          ? local.iuh_dkhp_active_profile
+          : null;
+      const mergedIdSv = String(
+        detected.idSv || prevActive?.idSv || existingSnap?.idSv || local?.iuh_dkhp_idsv || ""
+      ).trim();
+      const mergedHoTen = String(
+        detected.hoTen || prevActive?.hoTen || existingSnap?.hoTen || ""
+      ).trim();
+
+      const nextProfile = {
+        mssv: newMssv,
+        hoTen: mergedHoTen,
+        idSv: mergedIdSv,
+        isMock: window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1",
+        origin: window.location.origin,
+        updatedAt: Date.now(),
+      };
+
+      profiles[newMssv] = {
+        ...(existingSnap || {}),
+        ...nextProfile,
+        plannedByDot: local?.iuh_lhp_planned_by_dot || existingSnap?.plannedByDot || {},
+        dataByDot: local?.iuh_lhp_data_by_dot || existingSnap?.dataByDot || {},
+        ctkData:
+          local?.iuh_ctk_owner_mssv === newMssv
+            ? local?.iuh_ctk_data || existingSnap?.ctkData || null
+            : existingSnap?.ctkData || null,
+        customRatesByDot:
+          local?.iuh_lhp_custom_rates_by_dot || existingSnap?.customRatesByDot || {},
+        ltThOverrides:
+          local?.iuh_lhp_lt_th_overrides || existingSnap?.ltThOverrides || {},
+      };
+
+      const patch = {
+        iuh_dkhp_active_profile: nextProfile,
+        iuh_lhp_profiles_by_mssv: profiles,
+      };
+      if (mergedIdSv) patch.iuh_dkhp_idsv = mergedIdSv;
+
+      await new Promise((r) => chrome.storage.local.set(patch, r));
+      _agentActiveProfile = nextProfile;
+      return nextProfile;
+    };
+
+    const p = _agentProfileReconcileTail.then(run, run);
+    _agentProfileReconcileTail = p.catch(() => {});
+    return p;
+  }
+
+  async function ensureAgentStudentProfile(fetchIdSvIfMissing = false) {
+    const pLower = window.location.pathname.toLowerCase();
+    if (
+      pLower.includes("dang-nhap") ||
+      pLower.includes("login") ||
+      document.getElementById("frmLogin") ||
+      document.getElementById("UserName")
+    ) {
+      return null;
+    }
+
+    const domIdentity = extractStudentIdentityFromDoc(document);
+    let profile = domIdentity.mssv
+      ? await reconcileAgentWorkspaceWithMssv(domIdentity)
+      : _agentActiveProfile;
+
+    if (fetchIdSvIfMissing && (!profile || !profile.idSv || !profile.mssv)) {
+      try {
+        const { res, text } = await agentEnqueue(() =>
+          fetchWithTimeout(
+            "/DangKyHocPhan",
+            { method: "GET", credentials: "include" },
+            12000
+          )
+        );
+        if (
+          res &&
+          res.ok &&
+          text &&
+          !text.includes("frmLogin") &&
+          !text.includes('id="UserName"')
+        ) {
+          const doc = new DOMParser().parseFromString(text, "text/html");
+          const fetchedIdentity = extractStudentIdentityFromDoc(doc, text);
+          const merged = {
+            mssv: fetchedIdentity.mssv || domIdentity.mssv || profile?.mssv || "",
+            hoTen: fetchedIdentity.hoTen || domIdentity.hoTen || profile?.hoTen || "",
+            idSv: fetchedIdentity.idSv || domIdentity.idSv || profile?.idSv || "",
+          };
+          if (merged.mssv) {
+            profile = await reconcileAgentWorkspaceWithMssv(merged);
+          } else if (merged.idSv) {
+            chrome.storage.local.set({ iuh_dkhp_idsv: merged.idSv });
+          }
+        }
+      } catch (_) {}
+    }
+
+    return profile;
+  }
+
+  async function initDkhpAgent() {
+    // 1. Trích xuất thụ động MSSV + Họ tên + _iDSV và cô lập không gian lưu trữ TRƯỚC KHI cào bảng #lopDaDK
+    await ensureAgentStudentProfile(true);
+
+    // 2. Tự động cào bảng lớp đã đăng ký khi mở trang dkhp.iuh.edu.vn
+    scrapeLopDaDK();
+
+    // Quan sát biến động bảng #lopDaDK (sau khi đăng ký / hủy môn) để cập nhật sang Dashboard
+    const lopDaDkEl = document.getElementById("lopDaDK");
+    if (lopDaDkEl) {
+      const obs = new MutationObserver(() => {
+        scrapeLopDaDK();
+      });
+      obs.observe(lopDaDkEl, { childList: true, subtree: true });
+    }
+
+    // Kiểm tra xem trang hiện tại đã có form đăng nhập (tức chưa đăng nhập / hết phiên)
+    function isAgentOnLoginPage() {
+      const p = window.location.pathname.toLowerCase();
+      return (
+        p.includes("dang-nhap") ||
+        p.includes("login") ||
+        Boolean(document.getElementById("frmLogin") || document.getElementById("UserName"))
+      );
+    }
+
+    function getAntiForgeryToken() {
+      const inp = document.querySelector('input[name="__RequestVerificationToken"]');
+      return inp ? String(inp.value || "").trim() : "";
+    }
+
+    async function runDkhpHeartbeatPing(force = false) {
+      if (isAgentOnLoginPage()) {
+        return { ok: false, unauthenticated: true, ts: Date.now() };
+      }
+      const now = Date.now();
+      // Nếu vừa có request hợp lệ tới DKHP trong 90s gần nhất thì ASP.NET sliding expiration đã được gia hạn
+      if (!force && _agentLastRequestAt > 0 && now - _agentLastRequestAt < 90 * 1000) {
+        chrome.storage.local.set({ iuh_dkhp_last_heartbeat: now });
+        return { ok: true, skipped: true, ts: now };
+      }
+      try {
+        const { res, text } = await agentEnqueue(() => {
+          const token = getAntiForgeryToken();
+          const hbBody = token
+            ? `__RequestVerificationToken=${encodeURIComponent(token)}`
+            : "";
+          return fetchWithTimeout(
+            "/DangKyHocPhan/CheckHanCheDangKy",
+            {
+              method: "POST",
+              credentials: "include",
+              headers: {
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "X-Requested-With": "XMLHttpRequest",
+              },
+              body: hbBody,
+            },
+            10000
+          );
+        });
+        const expired =
+          !res ||
+          !res.ok ||
+          res.status === 401 ||
+          (res.url && /dang-nhap|login/i.test(res.url)) ||
+          text.includes("<!DOCTYPE") ||
+          text.includes("<html") ||
+          text.includes("frmLogin") ||
+          text.includes('id="UserName"');
+        if (expired) {
+          return { ok: false, unauthenticated: true, ts: Date.now() };
+        }
+        const pingTs = Date.now();
+        const liveProfile = await ensureAgentStudentProfile(false);
+        chrome.storage.local.set({ iuh_dkhp_last_heartbeat: pingTs });
+        console.log("[DKHP Agent Keep-Alive] Heartbeat thành công lúc", new Date(pingTs).toLocaleTimeString("vi-VN"));
+        return { ok: true, ts: pingTs, profile: liveProfile };
+      } catch (err) {
+        return { ok: false, error: String(err), ts: Date.now() };
+      }
+    }
+
+    // Giữ session ASP.NET không bị timeout sau 20 phút (chạy ngay cả khi tab DKHP đang nằm ở background)
+    setInterval(() => {
+      runDkhpHeartbeatPing(false);
+    }, 3.5 * 60 * 1000);
+    runDkhpHeartbeatPing(false);
+
+    // Lắng nghe yêu cầu lấy dữ liệu & First-Party Proxy từ Dashboard / Background
+    chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+      if (request.action === "getLopDaDK") {
+        (async () => {
+          const domDot = getSelectedDotFromDom();
+          const reqDot = request.idDot != null ? String(request.idDot).trim() : "";
+          const targetDot = Number(reqDot || domDot || _agentSelectedDot || 65);
+          try {
+            const apiData = await dkhpFormPost(
+              "/DangKyHocPhan/GetDanhSachLopHocPhanDaDangKy",
+              { idDot: targetDot },
+              15000
+            );
+            if (Array.isArray(apiData)) {
+              sendResponse({ ok: true, rows: mapApiRegisteredRows(apiData) });
+              return;
+            }
+          } catch (_) {}
+          const rows = !reqDot || !domDot || reqDot === domDot ? scrapeLopDaDK() : [];
+          sendResponse({ ok: true, rows });
+        })();
+        return true;
+      }
+      if (request.action === "syncFullLhp") {
+        (async () => {
+          try {
+            const bundled = await agentSyncFullLhp(request.idDot, request.forceRefresh);
+            sendResponse({ ok: true, data: bundled });
+          } catch (err) {
+            sendResponse({ ok: false, error: String(err) });
+          }
+        })();
+        return true;
+      }
+      if (request.action === "dkhpProxyFetch") {
+        (async () => {
+          if (isAgentOnLoginPage()) {
+            sendResponse({ ok: false, status: 401, url: window.location.href, text: "frmLogin", unauthenticated: true });
+            return;
+          }
+          try {
+            const rawPath = String(request.path || "");
+            const stripped = rawPath.replace(/^https?:\/\/[^/]+/i, "");
+            const safePath = stripped.startsWith("/") ? stripped : "/" + stripped;
+            const method = (request.method || "POST").toUpperCase();
+            const reqHeaders = { ...(request.headers || {}) };
+            let reqBody = request.body !== undefined ? String(request.body) : undefined;
+            if (method === "POST") {
+              if (!reqHeaders["Content-Type"]) {
+                reqHeaders["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8";
+              }
+              if (!reqHeaders["X-Requested-With"]) {
+                reqHeaders["X-Requested-With"] = "XMLHttpRequest";
+              }
+              const token = getAntiForgeryToken();
+              if (token && (!reqBody || !reqBody.includes("__RequestVerificationToken="))) {
+                reqBody = reqBody
+                  ? `${reqBody}&__RequestVerificationToken=${encodeURIComponent(token)}`
+                  : `__RequestVerificationToken=${encodeURIComponent(token)}`;
+              }
+            }
+            const timeoutMs = Number(request.timeoutMs) || 15000;
+            const { res, text } = await agentEnqueue(() =>
+              fetchWithTimeout(
+                safePath,
+                {
+                  method,
+                  credentials: "include",
+                  headers: reqHeaders,
+                  body: method === "GET" || method === "HEAD" ? undefined : reqBody,
+                },
+                timeoutMs
+              )
+            );
+            const isAuthRedirect = Boolean(
+              res && res.url && /dang-nhap|login/i.test(res.url)
+            );
+            const isHtmlLogin =
+              text &&
+              (text.includes("frmLogin") ||
+                text.includes('id="UserName"') ||
+                (/^\s*<!DOCTYPE|^\s*<html/i.test(text) && text.toLowerCase().includes("đăng nhập")));
+            if (isAuthRedirect || isHtmlLogin) {
+              sendResponse({
+                ok: false,
+                status: 401,
+                statusText: "Unauthorized",
+                contentType: res ? res.headers.get("content-type") || "" : "",
+                url: res ? res.url || "" : "",
+                text: text || "frmLogin",
+                unauthenticated: true,
+              });
+              return;
+            }
+            if (res && res.ok) {
+              chrome.storage.local.set({ iuh_dkhp_last_heartbeat: Date.now() });
+            }
+            sendResponse({
+              ok: Boolean(res && res.ok),
+              status: res ? res.status : 0,
+              statusText: res ? res.statusText : "",
+              contentType: res ? res.headers.get("content-type") || "" : "",
+              url: res ? res.url || "" : "",
+              text: text || "",
+            });
+          } catch (err) {
+            sendResponse({ ok: false, status: 0, error: String(err), text: "" });
+          }
+        })();
+        return true;
+      }
+      if (request.action === "getActiveDkhpProfile") {
+        (async () => {
+          if (isAgentOnLoginPage()) {
+            sendResponse({ ok: false, unauthenticated: true, profile: null });
+            return;
+          }
+          const profile = await ensureAgentStudentProfile(Boolean(request.ensureIdSv));
+          sendResponse({ ok: Boolean(profile?.mssv), profile: profile || null });
+        })();
+        return true;
+      }
+      if (request.action === "dkhpHeartbeatPing" || request.action === "heartbeatPing") {
+        (async () => {
+          const result = await runDkhpHeartbeatPing(Boolean(request.force));
+          sendResponse(result);
+        })();
+        return true;
+      }
+    });
 
     const stored = await new Promise((resolve) =>
       chrome.storage.local.get(
         [
           "iuh_lhp_planned_by_dot",
+          "iuh_lhp_data_by_dot",
           "iuh_lhp_selected_dot",
           "iuh_dkhp_autostart_pending",
+          "iuh_dkhp_active_profile",
         ],
         resolve
       )
     );
 
+    if (stored.iuh_dkhp_active_profile && !_agentActiveProfile) {
+      _agentActiveProfile = stored.iuh_dkhp_active_profile;
+    }
     if (stored.iuh_lhp_planned_by_dot) {
       _agentPlannedByDot = stored.iuh_lhp_planned_by_dot;
+    }
+    if (stored.iuh_lhp_data_by_dot) {
+      _agentDataByDot = stored.iuh_lhp_data_by_dot;
     }
     if (stored.iuh_lhp_selected_dot) {
       _agentSelectedDot = String(stored.iuh_lhp_selected_dot);
@@ -1252,8 +2315,16 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     let shouldRender = false;
-    if (changes.iuh_lhp_planned_by_dot?.newValue) {
-      _agentPlannedByDot = changes.iuh_lhp_planned_by_dot.newValue;
+    if (changes.iuh_lhp_planned_by_dot) {
+      _agentPlannedByDot = changes.iuh_lhp_planned_by_dot.newValue || {};
+      shouldRender = true;
+    }
+    if (changes.iuh_lhp_data_by_dot) {
+      _agentDataByDot = changes.iuh_lhp_data_by_dot.newValue || {};
+      shouldRender = true;
+    }
+    if (changes.iuh_dkhp_active_profile?.newValue) {
+      _agentActiveProfile = changes.iuh_dkhp_active_profile.newValue;
       shouldRender = true;
     }
     if (changes.iuh_lhp_selected_dot?.newValue) {

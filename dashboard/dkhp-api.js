@@ -2,6 +2,11 @@
 // Module fetch du lieu tu dkhp.iuh.edu.vn (session-based, khong Ghost Tab).
 
 const DKHP_BASE = "https://dkhp.iuh.edu.vn";
+const DKHP_TAB_PATTERNS = [
+  "*://dkhp.iuh.edu.vn/*",
+  "http://localhost:3080/*",
+  "http://127.0.0.1:3080/*",
+];
 
 // =============================================================================
 // REQUEST QUEUE + SAFETY GUARDS (chong van session / WAF)
@@ -54,6 +59,147 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Tìm tab https://dkhp.iuh.edu.vn đang mở (ưu tiên tab /DangKyHocPhan).
+ * Nếu có tab đang mở, mọi request sẽ đi qua Content Script Proxy (first-party, same-origin)
+ * để tránh trình duyệt gắn Sec-Fetch-Site: cross-site hoặc strip SameSite cookies làm out session!
+ */
+async function findDkhpTabsOrdered() {
+  try {
+    const tabs = await new Promise((resolve) => {
+      chrome.tabs.query({ url: DKHP_TAB_PATTERNS }, (t) => resolve(t || []));
+    });
+    if (!Array.isArray(tabs) || tabs.length === 0) return [];
+    return [...tabs].sort((a, b) => {
+      const aUrl = String(a.url || "").toLowerCase();
+      const bUrl = String(b.url || "").toLowerCase();
+      const aIsReal = aUrl.includes("dkhp.iuh.edu.vn") ? 1 : 0;
+      const bIsReal = bUrl.includes("dkhp.iuh.edu.vn") ? 1 : 0;
+      const aScore = (a.active ? 4 : 0) + (aUrl.includes("dangkyhocphan") ? 2 : 0) + aIsReal;
+      const bScore = (b.active ? 4 : 0) + (bUrl.includes("dangkyhocphan") ? 2 : 0) + bIsReal;
+      return bScore - aScore;
+    });
+  } catch (_) {
+    return [];
+  }
+}
+
+async function dkhpProxyViaOpenTab(path, options = {}, timeoutMs = 15000, preloadedTabs = null) {
+  const tabs = Array.isArray(preloadedTabs) ? preloadedTabs : await findDkhpTabsOrdered();
+  for (const tab of tabs) {
+    if (!tab || !tab.id) continue;
+    const resp = await new Promise((resolve) => {
+      let settled = false;
+      const fallbackTimer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      }, timeoutMs + 2500);
+      try {
+        chrome.tabs.sendMessage(
+          tab.id,
+          {
+            action: "dkhpProxyFetch",
+            path,
+            method: options.method || "POST",
+            headers: options.headers || {},
+            body: options.body !== undefined ? String(options.body) : "",
+            timeoutMs,
+          },
+          (r) => {
+            clearTimeout(fallbackTimer);
+            if (settled) return;
+            settled = true;
+            if (chrome.runtime.lastError || !r) resolve(null);
+            else resolve(r);
+          }
+        );
+      } catch (_) {
+        clearTimeout(fallbackTimer);
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      }
+    });
+
+    if (resp) {
+      return {
+        viaTab: true,
+        tabId: tab.id,
+        unauthenticated: Boolean(resp.unauthenticated),
+        res: {
+          ok: Boolean(resp.ok),
+          status: resp.status || 0,
+          statusText: resp.statusText || "",
+          url: resp.url || "",
+          headers: {
+            get: (name) =>
+              String(name || "").toLowerCase() === "content-type"
+                ? resp.contentType || ""
+                : "",
+          },
+        },
+        text: resp.text || "",
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Gửi request tới dkhp.iuh.edu.vn ưu tiên 100% qua Content Script của tab DKHP đang mở.
+ * CHÚ Ý: Nếu phát hiện có tab dkhp.iuh.edu.vn đang mở mà sendMessage thất bại (VD: tab mở trước khi reload extension),
+ * TUYỆT ĐỐI không tự ý fallback fetch cross-site (vì gửi request cross-site trong khi user đang giữ tab DKHP sẽ khiến server reset session!).
+ */
+async function dkhpSafeRequest(path, options = {}, timeoutMs = 15000, allowDirectFallback = true) {
+  const openTabs = await findDkhpTabsOrdered();
+  const proxyRes = await dkhpProxyViaOpenTab(path, options, timeoutMs, openTabs);
+  if (proxyRes) {
+    if (proxyRes.unauthenticated) {
+      return {
+        viaTab: true,
+        res: { ok: false, status: 401, statusText: "Unauthorized", headers: { get: () => "" } },
+        text: "frmLogin",
+      };
+    }
+    return proxyRes;
+  }
+
+  // Nếu có tab DKHP đang mở nhưng Content Script chưa phản hồi -> Không gửi cross-site request gây out session
+  if (openTabs.length > 0) {
+    console.warn("[DKHP] Có tab DKHP đang mở nhưng chưa nạp Content Script proxy. Vui lòng F5 tab dkhp.iuh.edu.vn!");
+    return {
+      viaTab: false,
+      staleContentScript: true,
+      res: null,
+      text: "",
+    };
+  }
+
+  if (!allowDirectFallback) {
+    return {
+      viaTab: false,
+      noOpenTab: true,
+      res: null,
+      text: "",
+    };
+  }
+
+  const fullUrl = path.startsWith("http") ? path : `${DKHP_BASE}${path}`;
+  return dkhpEnqueue(() =>
+    fetchWithTimeout(
+      fullUrl,
+      {
+        credentials: "include",
+        ...options,
+      },
+      timeoutMs
+    )
+  );
 }
 
 function dkhpNoteResult(ok, blocked = false, serverBusy = false) {
@@ -219,20 +365,18 @@ function classifyDkhpRegResponse(regRes, targetMaLHP) {
 async function fetchChuongTrinhKhung() {
   let res, text;
   try {
-    ({ res, text } = await dkhpEnqueue(() =>
-      fetchWithTimeout(
-        `${DKHP_BASE}/ChuongTrinhKhung/GetChuongTrinhKhung`,
-        {
-          method: "POST",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            "X-Requested-With": "XMLHttpRequest",
-          },
-          body: "",
+    ({ res, text } = await dkhpSafeRequest(
+      "/ChuongTrinhKhung/GetChuongTrinhKhung",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "X-Requested-With": "XMLHttpRequest",
         },
-        15000
-      )
+        body: "",
+      },
+      15000,
+      true
     ));
   } catch (err) {
     console.error("[DKHP] Lỗi mạng khi fetchChuongTrinhKhung:", err);
@@ -244,7 +388,7 @@ async function fetchChuongTrinhKhung() {
     return null;
   }
 
-  // Response text đã được đọc trong fetchWithTimeout
+  // Response text đã được đọc trong dkhpSafeRequest
   if (!text) return null;
 
   // Neu response chua HTML tag (trang login) => chua dang nhap
@@ -453,19 +597,26 @@ function renderChuongTrinhKhung(data, searchQuery) {
   // Tinh tong so mon va so mon da dat tren toan bo chuong trinh khung
   let fullTotal = 0;
   let fullDone = 0;
+  let computedTotalTC = 0;
   (data.ChuongTrinhHocKy || []).forEach((hocKy) => {
+    const hkTc = Number(hocKy.SoTinChiHocKy || 0);
+    let hkCoursesTc = 0;
     (hocKy.HocPhanBatBuoc || []).forEach((hp) => {
       fullTotal++;
       if (hp.IsDat) fullDone++;
+      hkCoursesTc += parseInt(hp.DVHT || hp.SoTinChi || 0, 10) || 0;
     });
     (hocKy.HocPhanTuChon || []).forEach((hp) => {
       fullTotal++;
       if (hp.IsDat) fullDone++;
+      hkCoursesTc += parseInt(hp.DVHT || hp.SoTinChi || 0, 10) || 0;
     });
+    computedTotalTC += hkTc > 0 ? hkTc : hkCoursesTc;
   });
 
+  const requiredTC = Number(data.TongSoTCYeuCau || 0) || computedTotalTC;
   if (summaryRequired)
-    summaryRequired.textContent = `Tổng yêu cầu: ${data.TongSoTCYeuCau || 0} TC`;
+    summaryRequired.textContent = `Tổng yêu cầu: ${requiredTC} TC`;
   if (summaryDone)
     summaryDone.textContent = `Đã đạt: ${fullDone}/${fullTotal} môn`;
 
@@ -675,8 +826,8 @@ function ensureCtkTooltipInitialized() {
         border-radius: 10px;
         box-shadow: 0 14px 38px rgba(0, 0, 0, 0.65);
         padding: 12px 14px;
-        max-width: 860px;
-        min-width: 520px;
+        max-width: min(860px, calc(100vw - 24px));
+        min-width: min(520px, calc(100vw - 24px));
         color: var(--text-main);
         pointer-events: auto;
       }
@@ -990,18 +1141,26 @@ async function loadCtkTab(forceRefresh = false) {
     if (el) el.style.display = "block";
   }
 
+  await queryActiveProfileFromOpenDkhpTab(false);
+
   if (!forceRefresh) {
-    if (_ctkCache) {
+    if (_ctkCache && (!_activeOwnerMssv || !_ctkOwnerMssv || _ctkOwnerMssv === _activeOwnerMssv)) {
       showOnly(tableSectionEl);
       renderChuongTrinhKhung(_ctkCache);
       return;
     }
 
     const stored = await new Promise((resolve) =>
-      chrome.storage.local.get(["iuh_ctk_data"], resolve)
+      chrome.storage.local.get(["iuh_ctk_data", "iuh_ctk_owner_mssv"], resolve)
     );
-    if (stored.iuh_ctk_data) {
+    const storedCtkOwner = String(stored.iuh_ctk_owner_mssv || "").trim();
+    const ownerMatches =
+      !_activeOwnerMssv || !storedCtkOwner || storedCtkOwner === _activeOwnerMssv;
+    if (stored.iuh_ctk_data && ownerMatches) {
       _ctkCache = stored.iuh_ctk_data;
+      _ctkOwnerMssv = storedCtkOwner || _activeOwnerMssv || "";
+      buildCtkIndex(_ctkCache);
+      sanitizePlannedCoursesAgainstCtk(_ctkCache, _activeOwnerMssv);
       showOnly(tableSectionEl);
       renderChuongTrinhKhung(_ctkCache);
       return;
@@ -1014,8 +1173,8 @@ async function loadCtkTab(forceRefresh = false) {
     const data = await fetchChuongTrinhKhung();
 
     if (data === null) {
-      if (_ctkCache) {
-        alert("Lỗi xác thực: Vui lòng đăng nhập trang DKHP để tải dữ liệu mới nhất.");
+      if (_ctkCache && (!_activeOwnerMssv || _ctkOwnerMssv === _activeOwnerMssv)) {
+        console.warn("[DKHP] Lỗi xác thực hoặc hết phiên DKHP. Đang hiển thị dữ liệu CTK đã lưu.");
         showOnly(tableSectionEl);
       } else {
         showOnly(authGateEl);
@@ -1024,7 +1183,14 @@ async function loadCtkTab(forceRefresh = false) {
     }
 
     _ctkCache = data;
-    chrome.storage.local.set({ iuh_ctk_data: data });
+    _ctkOwnerMssv = _activeOwnerMssv || "";
+    buildCtkIndex(data);
+    chrome.storage.local.set({
+      iuh_ctk_data: data,
+      iuh_ctk_owner_mssv: _ctkOwnerMssv,
+    });
+    sanitizePlannedCoursesAgainstCtk(data, _activeOwnerMssv);
+    saveLhpPlannerState();
 
     showOnly(tableSectionEl);
     renderChuongTrinhKhung(data);
@@ -1044,28 +1210,25 @@ async function loadCtkTab(forceRefresh = false) {
 // =============================================================================
 
 async function _dkhpPost(path, body = "", timeoutMs = 15000) {
-  const url = `${DKHP_BASE}${path}`;
-  console.log("[DKHP] POST →", url, "| body:", body || "(empty)");
+  console.log("[DKHP] POST →", path, "| body:", body || "(empty)");
 
   let res;
   let text;
   try {
-    // Xếp hàng: mỗi request chạy tuần tự, có timeout tự ngắt tránh treo ASP.NET Session
-    ({ res, text } = await dkhpEnqueue(async () => {
-      return fetchWithTimeout(
-        url,
-        {
-          method: "POST",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            "X-Requested-With": "XMLHttpRequest",
-          },
-          body,
+    // Ưu tiên proxy 100% qua tab DKHP (same-origin) để giữ session tuyệt đối an toàn
+    ({ res, text } = await dkhpSafeRequest(
+      path,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "X-Requested-With": "XMLHttpRequest",
         },
-        timeoutMs
-      );
-    }));
+        body,
+      },
+      timeoutMs,
+      true
+    ));
   } catch (networkErr) {
     console.error("[DKHP] Lỗi mạng hoặc quá thời gian chờ (timeout):", networkErr);
     dkhpNoteResult(false);
@@ -1135,11 +1298,204 @@ function getDanhSachDotDangKy() {
   ];
 }
 
+function _formatDotNetDate(raw) {
+  if (!raw) return "";
+  const str = String(raw).trim();
+  const m = str.match(/\/Date\((\d+)\)\//);
+  if (m) {
+    const d = new Date(parseInt(m[1], 10));
+    if (!isNaN(d.getTime())) {
+      const dd = String(d.getDate()).padStart(2, "0");
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const yyyy = d.getFullYear();
+      return `${dd}/${mm}/${yyyy}`;
+    }
+  }
+  return str;
+}
+
+/**
+ * Tải danh sách lớp học phần đã đăng ký theo idDot qua API AJAX chuẩn của DKHP,
+ * đi qua First-Party Tab Proxy (dkhpSafeRequest) nếu có tab DKHP đang mở.
+ */
+async function fetchAndParseLopDaDkFromHtml(idDot) {
+  try {
+    const apiRes = await _dkhpPost(
+      "/DangKyHocPhan/GetDanhSachLopHocPhanDaDangKy",
+      `idDot=${encodeURIComponent(Number(idDot))}`,
+      15000
+    );
+
+    if (Array.isArray(apiRes)) {
+      const mapped = apiRes
+        .filter((item) => item && (item.MaLopHocPhan || item.TenMonHoc || item.IdLopHocPhanString))
+        .map((item) => {
+          const maLHP = String(item.MaLopHocPhan || item.MaLHP || "").trim();
+          const maHP = String(
+            item.MaHocPhan || (maLHP.length >= 10 ? maLHP.substring(0, 10) : "")
+          ).trim();
+          const idEnc = String(
+            item.IdLopHocPhanString || item.IDLopHocPhanEncrypted || ""
+          ).trim();
+          return {
+            IdLopHocPhanString: idEnc,
+            IDLopHocPhanEncrypted: idEnc,
+            IDDangKyHocPhan: item.IDDangKyHocPhan || 0,
+            MaLopHocPhan: maLHP,
+            MaLHP: maLHP,
+            MaHocPhan: maHP,
+            TenMonHoc: String(item.TenMonHoc || "").trim(),
+            LopDuKien: String(item.LopDuKien || "").trim(),
+            SoTinChi: Number(item.SoTinChi || 0) || 3,
+            MaNhomThucHanh:
+              item.MaNhomThucHanh != null ? Number(item.MaNhomThucHanh) || 0 : 0,
+            HocPhi: Number(item.HocPhi || 0) || 0,
+            TrangThaiDK: String(
+              item.TrangThaiDangKy || item.TrangThaiDK || item.TenNguonDangKy || ""
+            ).trim(),
+            NgayDangKy: _formatDotNetDate(item.NgayDangKy),
+            TrangThaiLopHocPhan: String(
+              item.TrangThaiLopHocPhan || item.TrangThai || "Đã đăng ký"
+            ).trim(),
+          };
+        });
+      console.log(`[DKHP] Đã tải ${mapped.length} môn từ GetDanhSachLopHocPhanDaDangKy (đợt ${idDot}).`);
+      return mapped;
+    }
+
+    if (apiRes && apiRes.serverBusy) {
+      return null;
+    }
+
+    const { res, text } = await dkhpSafeRequest(
+      "/DangKyHocPhan",
+      {
+        method: "GET",
+        headers: {
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+      },
+      15000,
+      false
+    );
+
+    if (!res || !res.ok || !text) return null;
+    if (text.includes("frmLogin") || !text.includes("lopDaDK")) return null;
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(text, "text/html");
+    const table = doc.getElementById("lopDaDK");
+    if (!table) return [];
+
+    const rows = [];
+    const trs = table.querySelectorAll("tbody tr");
+    trs.forEach((tr) => {
+      const tds = tr.querySelectorAll("td");
+      if (tds.length < 3) return;
+
+      // Trích xuất mã ID mã hóa và tổ thực hành từ hàm XemLichHoc('...', nhomTH)
+      const xemMatch = tr.innerHTML.match(/XemLichHoc\s*\(\s*['"]([^'"]+)['"]\s*,\s*(\d+)\s*\)/i);
+      const idEncrypted = xemMatch ? xemMatch[1] : "";
+      const nhomFromXem = xemMatch ? parseInt(xemMatch[2], 10) : 0;
+
+      // Cột chuẩn IUH DKHP:
+      // Col 0: Thao tác (XemLichHoc), Col 1: STT, Col 2: Mã LHP, Col 3: Tên môn học
+      // Col 4: Lớp DK, Col 5: Số TC, Col 6: Nhóm TH, Col 7: Học phí, Col 10: Trạng thái ĐK, Col 11: Ngày ĐK, Col 12: Trạng thái LHP
+      let maLHP = tds[2] ? tds[2].textContent.trim() : "";
+      let tenMon = tds[3] ? tds[3].textContent.trim() : "";
+      let lopDuKien = tds[4] ? tds[4].textContent.trim() : "";
+      let soTC = tds[5] ? parseInt(tds[5].textContent.trim(), 10) || 0 : 0;
+      let maNhomTH = tds[6] && tds[6].textContent.trim() ? parseInt(tds[6].textContent.trim(), 10) || 0 : nhomFromXem;
+      let hocPhi = tds[7] ? parseInt(tds[7].textContent.replace(/[,.]/g, "").trim(), 10) || 0 : 0;
+      let trangThaiDK = tds[10] ? tds[10].textContent.trim() : "";
+      let ngayDK = tds[11] ? tds[11].textContent.trim() : "";
+      let trangThaiLHP = tds[12] ? tds[12].textContent.trim() : "Đã đăng ký";
+
+      // Fallback quét tự do nếu cấu trúc bảng bị xê dịch
+      if (!maLHP || !tenMon) {
+        tds.forEach((td, idx) => {
+          const txt = td.textContent.trim();
+          const m12 = txt.match(/\b\d{10,12}\b/);
+          if (m12 && !maLHP) maLHP = m12[0];
+          if (!tenMon && idx >= 1 && idx <= 3 && txt.length > 4 && !/^\d+$/.test(txt)) tenMon = txt;
+          if (/^\d{1,2}$/.test(txt) && Number(txt) > 0 && Number(txt) <= 12 && soTC === 0 && idx >= 2 && idx <= 5) soTC = Number(txt);
+          if (txt.toLowerCase().includes("nhóm") || txt.toLowerCase().includes("tổ")) {
+            const tm = txt.match(/\d+/);
+            if (tm && !maNhomTH) maNhomTH = Number(tm[0]);
+          }
+          const feeMatch = txt.replace(/[,.]/g, "").match(/\b\d{6,8}\b/);
+          if (feeMatch && hocPhi === 0) hocPhi = Number(feeMatch[0]);
+          if (txt.match(/^[A-Z0-9]{5,15}$/) && !maLHP.includes(txt) && !lopDuKien && idx >= 2) lopDuKien = txt;
+        });
+      }
+
+      if (maLHP || tenMon) {
+        rows.push({
+          IdLopHocPhanString: idEncrypted,
+          IDLopHocPhanEncrypted: idEncrypted,
+          MaLopHocPhan: maLHP,
+          MaLHP: maLHP,
+          TenMonHoc: tenMon,
+          LopDuKien: lopDuKien,
+          SoTinChi: soTC || 3,
+          MaNhomThucHanh: maNhomTH,
+          HocPhi: hocPhi,
+          TrangThaiDK: trangThaiDK,
+          NgayDangKy: ngayDK,
+          TrangThaiLopHocPhan: trangThaiLHP || "Đã đăng ký",
+        });
+      }
+    });
+
+    console.log(`[DKHP] Đã bóc tách ${rows.length} môn từ HTML /DangKyHocPhan ngầm thành công!`);
+    return rows;
+  } catch (err) {
+    console.warn("[DKHP] Lỗi fetchAndParseLopDaDkFromHtml:", err);
+    return null;
+  }
+}
+
 /** Lấy danh sách lớp học phần đã ĐK trong học kỳ chỉ định (idDot) */
 async function fetchLopHocPhanDaDangKy(idDot) {
-  const body = idDot ? `idDot=${encodeURIComponent(idDot)}` : "";
-  return _dkhpPost("/DangKyHocPhan/GetDanhSachLopHocPhanDaDangKy", body);
+  // 1. Đồng bộ trực tiếp từ tab dkhp.iuh.edu.vn đang mở (nếu có)
+  try {
+    const tabs = await findDkhpTabsOrdered();
+    for (const tab of tabs) {
+      if (!tab.id) continue;
+      const resp = await new Promise((resolve) => {
+        chrome.tabs.sendMessage(tab.id, { action: "getLopDaDK", idDot }, (r) => {
+          if (chrome.runtime.lastError || !r) resolve(null);
+          else resolve(r);
+        });
+      });
+      if (resp && Array.isArray(resp.rows) && resp.rows.length > 0) {
+        console.log(`[DKHP] Đã kéo ${resp.rows.length} môn từ bảng #lopDaDK trên tab ID ${tab.id}!`);
+        return resp.rows;
+      }
+    }
+  } catch (_) {}
+
+  // 2. Không cần mở tab: Gửi GET /DangKyHocPhan ngầm và parse bảng #lopDaDK
+  // (Đã được bảo vệ an toàn 100% nhờ declarativeNetRequest tĩnh trong rules.json)
+  const backgroundRows = await fetchAndParseLopDaDkFromHtml(idDot);
+  if (Array.isArray(backgroundRows) && backgroundRows.length > 0) {
+    return backgroundRows;
+  }
+
+  // 3. Lấy từ storage đã được lưu trước đó
+  const stored = await new Promise((resolve) =>
+    chrome.storage.local.get(["iuh_lhp_data_by_dot", "iuh_lhp_data"], resolve)
+  );
+  if (stored.iuh_lhp_data_by_dot?.[idDot]?.rows?.length > 0) {
+    return stored.iuh_lhp_data_by_dot[idDot].rows;
+  }
+  if (stored.iuh_lhp_data?.length > 0) {
+    return stored.iuh_lhp_data;
+  }
+
+  return [];
 }
+
 
 /** Lấy chi tiết lịch học của 1 lớp. */
 async function fetchChiTietLopHocPhan(idLHPEncrypted, maNhomTH) {
@@ -1155,8 +1511,12 @@ async function fetchChiTietLopHocPhan(idLHPEncrypted, maNhomTH) {
 const DKHP_OPEN_COURSES_ENDPOINT_VERIFIED = false;
 async function fetchDanhSachMonHocPhanDangKy(idDot, hinhThuc = 1) {
   if (!DKHP_OPEN_COURSES_ENDPOINT_VERIFIED) return [];
-  const stored = await chrome.storage.local.get("iuh_dkhp_idsv");
-  const idSv = stored?.iuh_dkhp_idsv ? String(stored.iuh_dkhp_idsv).trim() : "";
+  let stored = await chrome.storage.local.get(["iuh_dkhp_idsv", "iuh_dkhp_active_profile"]);
+  let idSv = stored?.iuh_dkhp_idsv ? String(stored.iuh_dkhp_idsv).trim() : "";
+  if (!idSv || (_activeOwnerMssv && stored?.iuh_dkhp_active_profile?.mssv !== _activeOwnerMssv)) {
+    const prof = await queryActiveProfileFromOpenDkhpTab(true);
+    idSv = prof?.idSv ? String(prof.idSv).trim() : idSv;
+  }
   if (!idSv) return [];
   const body = `Id=${encodeURIComponent(idSv)}&dotDangKy=${encodeURIComponent(Number(idDot))}&hinhThuc=${encodeURIComponent(hinhThuc)}&khoaHocDangKy=0`;
   return _dkhpPost("/DangKyHocPhan/GetDanhSachMonHocPhanDangKy", body);
@@ -1215,21 +1575,19 @@ async function fetchDanhSachLopHocPhan(maMonHoc, idDot, maHocPhan = "", maLHP = 
  */
 async function checkDotChoPhepDangKy(idDot) {
   try {
-    const { res, text } = await dkhpEnqueue(async () => {
-      return fetchWithTimeout(
-        `${DKHP_BASE}/DangKyHocPhan/CheckDotChoPhepDangKy`,
-        {
-          method: "POST",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            "X-Requested-With": "XMLHttpRequest",
-          },
-          body: `idDot=${encodeURIComponent(Number(idDot))}`,
+    const { res, text } = await dkhpSafeRequest(
+      "/DangKyHocPhan/CheckDotChoPhepDangKy",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "X-Requested-With": "XMLHttpRequest",
         },
-        12000
-      );
-    });
+        body: `idDot=${encodeURIComponent(Number(idDot))}`,
+      },
+      12000,
+      true
+    );
     if (!res) {
       dkhpNoteResult(false);
       return null;
@@ -1319,10 +1677,17 @@ let _lhpGhostSchedules = [];
 let _lhpSelectBound = false;
 let _isFetchingLhp = false;
 
+// Định danh tài khoản DKHP đang hoạt động & cơ chế cô lập dữ liệu theo MSSV
+let _activeOwnerMssv = "";
+let _activeDkhpProfile = null; // { mssv, hoTen, idSv, updatedAt }
+let _ctkOwnerMssv = "";
+let _dashProfileReconcileTail = Promise.resolve();
+
 // Quản lý bộ đếm tự động refresh sĩ số lớp học phần (chu kỳ 2 phút = 120s)
 let _lhpSiSoAutoRefreshEnabled = true;
 let _lhpSiSoRefreshIntervalId = null;
 let _lhpSiSoCountdownSec = 120;
+let _lhpSiSoTimerCourseKey = null;
 let _lhpLastSiSoUpdatedAt = {}; // { [classCacheKey]: "HH:MM:SS" }
 
 function getActiveLhpDot() {
@@ -1344,15 +1709,454 @@ function getDotTextById(idDot) {
   return found ? found.text : `Đợt ${idDot}`;
 }
 
-function saveLhpPlannerState() {
-  chrome.storage.local.set({
-    iuh_lhp_planned_by_dot: _lhpPlannedByDot,
-    iuh_lhp_custom_rates_by_dot: _lhpCustomRatesByDot,
-    iuh_lhp_lt_th_overrides: _lhpLtThSplitOverrides,
-    iuh_lhp_open_courses_by_dot: _lhpOpenCoursesByDot,
-    iuh_lhp_open_classes_by_course: _lhpOpenClassesByCourse,
-    iuh_lhp_class_detail_cache: _lhpClassDetailCache,
+function updateActiveAccountBadgeUI(profile) {
+  const badge = document.getElementById("dkhp-active-account-badge");
+  if (!badge) return;
+  if (!profile || !profile.mssv) {
+    badge.style.display = "none";
+    badge.textContent = "";
+    return;
+  }
+  const mssv = String(profile.mssv).trim();
+  const hoTen = String(profile.hoTen || "").trim();
+  const idSv = String(profile.idSv || "").trim();
+  const mockTag = profile.isMock
+    ? `<span style="background:rgba(245,158,11,0.22);color:#fbbf24;border:1px solid rgba(245,158,11,0.45);padding:0 4px;border-radius:4px;font-size:10px;font-weight:700;">MOCK</span>`
+    : `<span class="lhp-account-dot" aria-hidden="true"></span>`;
+  badge.style.display = "inline-flex";
+  badge.innerHTML = `${mockTag}<span>${escapeHtml(mssv)}${hoTen ? ` · ${escapeHtml(hoTen)}` : ""}</span>`;
+  badge.title = `Đang thao tác trên ${profile.isMock ? "Local Mock Simulator (localhost:3080)" : "cổng DKHP chính thức"}: ${mssv}${hoTen ? ` — ${hoTen}` : ""}${idSv ? ` (_iDSV: ${idSv})` : ""}`;
+}
+
+function resetInMemoryWorkspaceForOwner(newMssv, snap = null) {
+  if (typeof stopDashboardSniperMode === "function") {
+    stopDashboardSniperMode();
+  }
+  if (typeof _autoRegStatusByCourseId === "object" && _autoRegStatusByCourseId) {
+    Object.keys(_autoRegStatusByCourseId).forEach((k) => delete _autoRegStatusByCourseId[k]);
+  }
+  _lhpExpandedCourseCode = null;
+  _lhpGhostSchedules = [];
+  _lhpLastSiSoUpdatedAt = {};
+
+  _activeOwnerMssv = String(newMssv || "").trim();
+  _lhpPlannedByDot = snap?.plannedByDot ? JSON.parse(JSON.stringify(snap.plannedByDot)) : {};
+  _lhpDataByDotCache = snap?.dataByDot ? JSON.parse(JSON.stringify(snap.dataByDot)) : {};
+  _lhpCustomRatesByDot = snap?.customRatesByDot ? { ...snap.customRatesByDot } : {};
+  _lhpLtThSplitOverrides = snap?.ltThOverrides ? { ...snap.ltThOverrides } : {};
+  _lhpOpenCoursesByDot = {};
+  _lhpOpenClassesByCourse = {};
+
+  _ctkCache = snap?.ctkData || null;
+  _ctkOwnerMssv = _ctkCache ? _activeOwnerMssv : "";
+  _ctkCourseMap = {};
+  _ctkReverseDepMap = {};
+  if (_ctkCache) {
+    buildCtkIndex(_ctkCache);
+  }
+}
+
+function hasAnyStoredPlannerData(localObj) {
+  const planned = localObj?.iuh_lhp_planned_by_dot || {};
+  const hasPlanned = Object.keys(planned).some(
+    (k) => Array.isArray(planned[k]) && planned[k].length > 0
+  );
+  const hasDataByDot = Object.keys(localObj?.iuh_lhp_data_by_dot || {}).length > 0;
+  return hasPlanned || hasDataByDot || Boolean(localObj?.iuh_ctk_data);
+}
+
+function reconcileDashboardWorkspaceWithMssv(detected) {
+  const run = async () => {
+    if (!detected || !detected.mssv) return _activeDkhpProfile;
+    const newMssv = String(detected.mssv).trim();
+    if (!/^\d{7,10}$/.test(newMssv)) return _activeDkhpProfile;
+
+    const [local, sync] = await Promise.all([
+      new Promise((r) =>
+        chrome.storage.local.get(
+          [
+            "iuh_lhp_owner_mssv",
+            "iuh_ctk_owner_mssv",
+            "iuh_lhp_profiles_by_mssv",
+            "iuh_lhp_planned_by_dot",
+            "iuh_lhp_data_by_dot",
+            "iuh_lhp_data",
+            "iuh_ctk_data",
+            "iuh_lhp_custom_rates_by_dot",
+            "iuh_lhp_lt_th_overrides",
+            "iuh_dkhp_active_profile",
+            "iuh_dkhp_idsv",
+          ],
+          r
+        )
+      ),
+      new Promise((r) => chrome.storage.sync.get(["iuhUser"], r)),
+    ]);
+
+    const prevOwner = String(local?.iuh_lhp_owner_mssv || "").trim();
+    const syncUser = String(sync?.iuhUser || "").trim();
+    const profiles = { ...(local?.iuh_lhp_profiles_by_mssv || {}) };
+    const existingSnap = profiles[newMssv] || null;
+
+    if (prevOwner && prevOwner !== newMssv) {
+      const prevSnap = profiles[prevOwner] || {};
+      const prevMeta =
+        local?.iuh_dkhp_active_profile?.mssv === prevOwner
+          ? local.iuh_dkhp_active_profile
+          : null;
+      profiles[prevOwner] = {
+        ...prevSnap,
+        mssv: prevOwner,
+        hoTen: prevMeta?.hoTen || prevSnap.hoTen || "",
+        idSv: prevMeta?.idSv || prevSnap.idSv || "",
+        plannedByDot: local?.iuh_lhp_planned_by_dot || {},
+        dataByDot: local?.iuh_lhp_data_by_dot || {},
+        ctkData:
+          local?.iuh_ctk_owner_mssv === prevOwner
+            ? local?.iuh_ctk_data || null
+            : prevSnap.ctkData || null,
+        customRatesByDot: local?.iuh_lhp_custom_rates_by_dot || {},
+        ltThOverrides: local?.iuh_lhp_lt_th_overrides || {},
+        updatedAt: Date.now(),
+      };
+
+      const resolvedIdSv = String(detected.idSv || existingSnap?.idSv || "").trim();
+      const resolvedHoTen = String(detected.hoTen || existingSnap?.hoTen || "").trim();
+      const nextSnap = {
+        mssv: newMssv,
+        hoTen: resolvedHoTen,
+        idSv: resolvedIdSv,
+        plannedByDot: existingSnap?.plannedByDot || {},
+        dataByDot: existingSnap?.dataByDot || {},
+        ctkData: existingSnap?.ctkData || null,
+        customRatesByDot: existingSnap?.customRatesByDot || {},
+        ltThOverrides: existingSnap?.ltThOverrides || {},
+        updatedAt: Date.now(),
+      };
+      profiles[newMssv] = nextSnap;
+
+      const nextProfile = {
+        mssv: newMssv,
+        hoTen: resolvedHoTen,
+        idSv: resolvedIdSv,
+        updatedAt: Date.now(),
+      };
+
+      await new Promise((r) =>
+        chrome.storage.local.set(
+          {
+            iuh_lhp_owner_mssv: newMssv,
+            iuh_ctk_owner_mssv: nextSnap.ctkData ? newMssv : "",
+            iuh_lhp_profiles_by_mssv: profiles,
+            iuh_lhp_planned_by_dot: nextSnap.plannedByDot,
+            iuh_lhp_data_by_dot: nextSnap.dataByDot,
+            iuh_lhp_data: [],
+            iuh_ctk_data: nextSnap.ctkData,
+            iuh_lhp_custom_rates_by_dot: nextSnap.customRatesByDot,
+            iuh_lhp_lt_th_overrides: nextSnap.ltThOverrides,
+            iuh_lhp_open_courses_by_dot: {},
+            iuh_lhp_open_classes_by_course: {},
+            iuh_dkhp_idsv: resolvedIdSv,
+            iuh_dkhp_active_profile: nextProfile,
+          },
+          r
+        )
+      );
+
+      _activeDkhpProfile = nextProfile;
+      resetInMemoryWorkspaceForOwner(newMssv, nextSnap);
+      updateActiveAccountBadgeUI(nextProfile);
+      return nextProfile;
+    }
+
+    if (!prevOwner) {
+      if (hasAnyStoredPlannerData(local)) {
+        if (syncUser && /^\d{7,10}$/.test(syncUser) && syncUser === newMssv) {
+          const resolvedIdSv = String(
+            detected.idSv || local?.iuh_dkhp_idsv || existingSnap?.idSv || ""
+          ).trim();
+          const resolvedHoTen = String(detected.hoTen || existingSnap?.hoTen || "").trim();
+          const nextProfile = {
+            mssv: newMssv,
+            hoTen: resolvedHoTen,
+            idSv: resolvedIdSv,
+            updatedAt: Date.now(),
+          };
+          const adoptedSnap = {
+            ...(existingSnap || {}),
+            ...nextProfile,
+            plannedByDot: local?.iuh_lhp_planned_by_dot || {},
+            dataByDot: local?.iuh_lhp_data_by_dot || {},
+            ctkData: local?.iuh_ctk_data || null,
+            customRatesByDot: local?.iuh_lhp_custom_rates_by_dot || {},
+            ltThOverrides: local?.iuh_lhp_lt_th_overrides || {},
+          };
+          profiles[newMssv] = adoptedSnap;
+
+          await new Promise((r) =>
+            chrome.storage.local.set(
+              {
+                iuh_lhp_owner_mssv: newMssv,
+                iuh_ctk_owner_mssv: adoptedSnap.ctkData ? newMssv : "",
+                iuh_lhp_profiles_by_mssv: profiles,
+                iuh_dkhp_idsv: resolvedIdSv,
+                iuh_dkhp_active_profile: nextProfile,
+              },
+              r
+            )
+          );
+          _activeDkhpProfile = nextProfile;
+          resetInMemoryWorkspaceForOwner(newMssv, adoptedSnap);
+          updateActiveAccountBadgeUI(nextProfile);
+          return nextProfile;
+        }
+
+        const archiveKey =
+          syncUser && /^\d{7,10}$/.test(syncUser) ? syncUser : "__unassigned__";
+        profiles[archiveKey] = {
+          ...(profiles[archiveKey] || {}),
+          mssv: archiveKey,
+          plannedByDot: local?.iuh_lhp_planned_by_dot || {},
+          dataByDot: local?.iuh_lhp_data_by_dot || {},
+          ctkData: local?.iuh_ctk_data || null,
+          customRatesByDot: local?.iuh_lhp_custom_rates_by_dot || {},
+          ltThOverrides: local?.iuh_lhp_lt_th_overrides || {},
+          updatedAt: Date.now(),
+        };
+      }
+
+      const resolvedIdSv = String(detected.idSv || existingSnap?.idSv || "").trim();
+      const resolvedHoTen = String(detected.hoTen || existingSnap?.hoTen || "").trim();
+      const nextSnap = {
+        ...(existingSnap || {}),
+        mssv: newMssv,
+        hoTen: resolvedHoTen,
+        idSv: resolvedIdSv,
+        plannedByDot: existingSnap?.plannedByDot || {},
+        dataByDot: existingSnap?.dataByDot || {},
+        ctkData: existingSnap?.ctkData || null,
+        customRatesByDot: existingSnap?.customRatesByDot || {},
+        ltThOverrides: existingSnap?.ltThOverrides || {},
+        updatedAt: Date.now(),
+      };
+      profiles[newMssv] = nextSnap;
+      const nextProfile = {
+        mssv: newMssv,
+        hoTen: resolvedHoTen,
+        idSv: resolvedIdSv,
+        updatedAt: Date.now(),
+      };
+
+      await new Promise((r) =>
+        chrome.storage.local.set(
+          {
+            iuh_lhp_owner_mssv: newMssv,
+            iuh_ctk_owner_mssv: nextSnap.ctkData ? newMssv : "",
+            iuh_lhp_profiles_by_mssv: profiles,
+            iuh_lhp_planned_by_dot: nextSnap.plannedByDot,
+            iuh_lhp_data_by_dot: nextSnap.dataByDot,
+            iuh_lhp_data: [],
+            iuh_ctk_data: nextSnap.ctkData,
+            iuh_lhp_custom_rates_by_dot: nextSnap.customRatesByDot,
+            iuh_lhp_lt_th_overrides: nextSnap.ltThOverrides,
+            iuh_lhp_open_courses_by_dot: {},
+            iuh_lhp_open_classes_by_course: {},
+            iuh_dkhp_idsv: resolvedIdSv,
+            iuh_dkhp_active_profile: nextProfile,
+          },
+          r
+        )
+      );
+      _activeDkhpProfile = nextProfile;
+      resetInMemoryWorkspaceForOwner(newMssv, nextSnap);
+      updateActiveAccountBadgeUI(nextProfile);
+      return nextProfile;
+    }
+
+    // Cùng MSSV
+    const prevActive =
+      local?.iuh_dkhp_active_profile?.mssv === newMssv
+        ? local.iuh_dkhp_active_profile
+        : null;
+    const mergedIdSv = String(
+      detected.idSv || prevActive?.idSv || existingSnap?.idSv || local?.iuh_dkhp_idsv || ""
+    ).trim();
+    const mergedHoTen = String(
+      detected.hoTen || prevActive?.hoTen || existingSnap?.hoTen || ""
+    ).trim();
+    const nextProfile = {
+      mssv: newMssv,
+      hoTen: mergedHoTen,
+      idSv: mergedIdSv,
+      updatedAt: Date.now(),
+    };
+
+    if (_activeOwnerMssv !== newMssv) {
+      resetInMemoryWorkspaceForOwner(newMssv, {
+        plannedByDot: local?.iuh_lhp_planned_by_dot || existingSnap?.plannedByDot || {},
+        dataByDot: local?.iuh_lhp_data_by_dot || existingSnap?.dataByDot || {},
+        ctkData:
+          local?.iuh_ctk_owner_mssv === newMssv
+            ? local?.iuh_ctk_data || existingSnap?.ctkData || null
+            : existingSnap?.ctkData || null,
+        customRatesByDot:
+          local?.iuh_lhp_custom_rates_by_dot || existingSnap?.customRatesByDot || {},
+        ltThOverrides:
+          local?.iuh_lhp_lt_th_overrides || existingSnap?.ltThOverrides || {},
+      });
+    }
+
+    _activeDkhpProfile = nextProfile;
+    updateActiveAccountBadgeUI(nextProfile);
+    const patch = { iuh_dkhp_active_profile: nextProfile };
+    if (mergedIdSv) patch.iuh_dkhp_idsv = mergedIdSv;
+    await new Promise((r) => chrome.storage.local.set(patch, r));
+    return nextProfile;
+  };
+
+  const p = _dashProfileReconcileTail.then(run, run);
+  _dashProfileReconcileTail = p.catch(() => {});
+  return p;
+}
+
+async function queryActiveProfileFromOpenDkhpTab(ensureIdSv = false) {
+  try {
+    const tabs = await findDkhpTabsOrdered();
+    for (const tab of tabs) {
+      if (!tab.id) continue;
+      const resp = await new Promise((resolve) => {
+        try {
+          chrome.tabs.sendMessage(
+            tab.id,
+            { action: "getActiveDkhpProfile", ensureIdSv },
+            (r) => {
+              if (chrome.runtime.lastError || !r) resolve(null);
+              else resolve(r);
+            }
+          );
+        } catch (_) {
+          resolve(null);
+        }
+      });
+      if (resp && resp.ok && resp.profile?.mssv) {
+        return await reconcileDashboardWorkspaceWithMssv(resp.profile);
+      }
+    }
+  } catch (_) {}
+
+  const stored = await new Promise((r) =>
+    chrome.storage.local.get(["iuh_dkhp_active_profile", "iuh_lhp_owner_mssv"], r)
+  );
+  if (stored?.iuh_dkhp_active_profile?.mssv) {
+    return await reconcileDashboardWorkspaceWithMssv(stored.iuh_dkhp_active_profile);
+  }
+  return _activeDkhpProfile;
+}
+
+/**
+ * Hậu kiểm nghiệp vụ các môn trong Clipboard với Chương trình khung thực tế của TKSV hiện tại:
+ * - Loại bỏ môn không tồn tại trong CTK của TKSV đang đăng nhập (khác ngành/khóa).
+ * - Loại bỏ môn clip học mới từ CTK (source === "ctk") nhưng TKSV hiện tại đã học Đạt (IsDat === true).
+ */
+function sanitizePlannedCoursesAgainstCtk(ctkData, ownerMssv = "") {
+  if (!ctkData) return false;
+  if (Object.keys(_ctkCourseMap).length === 0) {
+    buildCtkIndex(ctkData);
+  }
+  if (Object.keys(_ctkCourseMap).length === 0) return false;
+
+  let removedCount = 0;
+  Object.keys(_lhpPlannedByDot || {}).forEach((dotKey) => {
+    const list = _lhpPlannedByDot[dotKey];
+    if (!Array.isArray(list) || list.length === 0) return;
+
+    const filtered = list.filter((item) => {
+      const mh = String(item.maMonHoc || "").trim();
+      const hpCode = String(item.maHocPhan || "").trim();
+      const lhpPrefix =
+        item.maLHP && String(item.maLHP).trim().length >= 10
+          ? String(item.maLHP).trim().substring(0, 10)
+          : "";
+      const hp =
+        _ctkCourseMap[mh] ||
+        _ctkCourseMap[hpCode] ||
+        (lhpPrefix ? _ctkCourseMap[lhpPrefix] : null);
+
+      if (!hp) {
+        removedCount++;
+        return false;
+      }
+      if (hp.IsDat && item.source === "ctk" && (!item.schedules || item.schedules.length === 0)) {
+        removedCount++;
+        return false;
+      }
+      return true;
+    });
+
+    _lhpPlannedByDot[dotKey] = filtered;
   });
+
+  if (removedCount > 0) {
+    console.info(
+      `[DKHP Isolation] Đã lọc bỏ ${removedCount} môn không hợp lệ nghiệp vụ khỏi Clipboard của MSSV ${ownerMssv || _activeOwnerMssv || "hiện tại"}.`
+    );
+    saveLhpPlannerState();
+    return true;
+  }
+  return false;
+}
+
+function saveLhpPlannerState() {
+  const intendedOwner = _activeOwnerMssv;
+  chrome.storage.local.get(
+    ["iuh_lhp_owner_mssv", "iuh_lhp_profiles_by_mssv"],
+    (stored) => {
+      const liveOwner = String(stored?.iuh_lhp_owner_mssv || "").trim();
+      // Write-Guard: Chặn tab cũ ghi đè nhầm nếu một tab khác vừa đăng nhập sang TKSV khác
+      if (liveOwner && intendedOwner && liveOwner !== intendedOwner) {
+        console.warn(
+          `[DKHP Isolation] Hủy ghi từ RAM của MSSV ${intendedOwner} vì phiên hiện hành đã chuyển sang ${liveOwner}.`
+        );
+        const snap = stored?.iuh_lhp_profiles_by_mssv?.[liveOwner] || null;
+        resetInMemoryWorkspaceForOwner(liveOwner, snap);
+        refreshLhpPlannerView(getActiveLhpDot());
+        return;
+      }
+
+      const ownerKey = intendedOwner || liveOwner;
+      const payload = {
+        iuh_lhp_planned_by_dot: _lhpPlannedByDot,
+        iuh_lhp_custom_rates_by_dot: _lhpCustomRatesByDot,
+        iuh_lhp_lt_th_overrides: _lhpLtThSplitOverrides,
+        iuh_lhp_open_courses_by_dot: _lhpOpenCoursesByDot,
+        iuh_lhp_open_classes_by_course: _lhpOpenClassesByCourse,
+        iuh_lhp_class_detail_cache: _lhpClassDetailCache,
+      };
+
+      if (ownerKey && /^\d{7,10}$/.test(ownerKey)) {
+        const profiles = { ...(stored?.iuh_lhp_profiles_by_mssv || {}) };
+        profiles[ownerKey] = {
+          ...(profiles[ownerKey] || {}),
+          mssv: ownerKey,
+          hoTen: _activeDkhpProfile?.hoTen || profiles[ownerKey]?.hoTen || "",
+          idSv: _activeDkhpProfile?.idSv || profiles[ownerKey]?.idSv || "",
+          plannedByDot: _lhpPlannedByDot,
+          dataByDot: _lhpDataByDotCache,
+          ctkData:
+            _ctkOwnerMssv === ownerKey
+              ? _ctkCache || profiles[ownerKey]?.ctkData || null
+              : profiles[ownerKey]?.ctkData || null,
+          customRatesByDot: _lhpCustomRatesByDot,
+          ltThOverrides: _lhpLtThSplitOverrides,
+          updatedAt: Date.now(),
+        };
+        payload.iuh_lhp_profiles_by_mssv = profiles;
+        payload.iuh_lhp_owner_mssv = ownerKey;
+      }
+
+      chrome.storage.local.set(payload);
+    }
+  );
 }
 
 function isCoursePlannedInActiveDot(code) {
@@ -1489,22 +2293,42 @@ function getCourseLtThCredits(courseOrCode, fallbackTotalTC = 0, schedulesOrRow 
     }
   }
 
-  // 2. Kiểm tra trường SoTinChiLT / SoTinChiTH hoặc SoTietLT / SoTietTH trong CTK
+  // 2. Kiểm tra trường SoTinChiLT / SoTinChiTH hoặc SoTietLyThuyet / SoTietThucHanh trong CTK
   if (hp) {
     if (hp.SoTinChiTH != null || hp.SoTinChiLT != null) {
       const tcTH = Math.min(totalTC, Math.max(0, Number(hp.SoTinChiTH) || 0));
       const tcLT = Math.max(0, totalTC - tcTH);
       return { tcLT, tcTH, totalTC };
     }
-    if (hp.SoTietTH != null || hp.TietTH != null || hp.SoTietLT != null || hp.TietLT != null) {
-      const tietTH = Number(hp.SoTietTH ?? hp.TietTH ?? 0);
-      const tietLT = Number(hp.SoTietLT ?? hp.TietLT ?? 0);
+    if (
+      hp.SoTietThucHanh != null ||
+      hp.SoTietTH != null ||
+      hp.TietTH != null ||
+      hp.SoTietLyThuyet != null ||
+      hp.SoTietLT != null ||
+      hp.TietLT != null
+    ) {
+      const tietTH = Number(hp.SoTietThucHanh ?? hp.SoTietTH ?? hp.TietTH ?? 0);
+      const tietLT = Number(hp.SoTietLyThuyet ?? hp.SoTietLT ?? hp.TietLT ?? 0);
       if (tietTH > 0 || tietLT > 0) {
         let tcTH = Math.round(tietTH / 30);
         if (tietTH > 0 && tcTH === 0) tcTH = 1;
         tcTH = Math.min(totalTC, Math.max(0, tcTH));
         const tcLT = Math.max(0, totalTC - tcTH);
         return { tcLT, tcTH, totalTC };
+      }
+    }
+    const rawSoTC = typeof hp.SoTinChi === "string" ? hp.SoTinChi : "";
+    const parenMatch = rawSoTC.match(/^\d+\s*\(\s*(\d+)\s*,\s*(\d+)/);
+    if (parenMatch) {
+      const pLT = parseInt(parenMatch[1], 10) || 0;
+      const pTH = parseInt(parenMatch[2], 10) || 0;
+      if (pLT + pTH === totalTC) {
+        return { tcLT: pLT, tcTH: pTH, totalTC };
+      }
+      if (pTH > 0 && pLT + Math.round(pTH / 2) === totalTC) {
+        const tcTH = Math.round(pTH / 2);
+        return { tcLT: Math.max(0, totalTC - tcTH), tcTH, totalTC };
       }
     }
   }
@@ -1840,13 +2664,118 @@ function evaluateCoursePrerequisites(hp, activeIdDot) {
 }
 
 // =============================================================================
-// KIỂM TRA TRÙNG LỊCH (CONFLICT DETECTION)
+// KIỂM TRA TRÙNG LỊCH & PHÂN LOẠI GHIM ƯỚM ĐỔI LỚP (SWAP PREVIEW)
 // =============================================================================
+
+function getSubjectIdentityKeys(obj) {
+  if (!obj) return { codes: [], nameNorm: "" };
+  const codes = new Set();
+  const rawLhp = String(obj.maLHP || obj.MaLopHocPhan || obj.MaLHP || "").trim();
+  const rawHp = String(obj.maHocPhan || obj.MaHocPhan || "").trim();
+  const rawMh = String(obj.maMonHoc || obj.MaMonHoc || "").trim();
+  const rawTen = String(obj.tenMon || obj.tenMonHoc || obj.TenMonHoc || "").trim();
+
+  [rawHp, rawMh].forEach((c) => {
+    if (!c) return;
+    codes.add(c);
+    if (c.length >= 10 && /^\d+$/.test(c)) {
+      codes.add(c.substring(0, 10));
+      codes.add(c.substring(4, 10));
+    }
+  });
+
+  if (rawLhp) {
+    if (rawLhp.length >= 10 && /^\d+$/.test(rawLhp.substring(0, 10))) {
+      codes.add(rawLhp.substring(0, 10));
+      codes.add(rawLhp.substring(4, 10));
+    } else if (rawLhp.length === 6 && /^\d{6}$/.test(rawLhp)) {
+      codes.add(rawLhp);
+      codes.add(`4203${rawLhp}`);
+    }
+  }
+
+  const nameNorm = rawTen ? removeVietnameseTones(rawTen).toLowerCase().trim() : "";
+  return { codes: Array.from(codes), nameNorm };
+}
+
+function isSameSubjectIdentity(a, b) {
+  if (!a || !b) return false;
+  const idA = getSubjectIdentityKeys(a);
+  const idB = getSubjectIdentityKeys(b);
+  if (idA.codes.length > 0 && idB.codes.length > 0) {
+    const setB = new Set(idB.codes);
+    if (idA.codes.some((k) => setB.has(k))) return true;
+  }
+  if (idA.nameNorm && idB.nameNorm && idA.nameNorm === idB.nameNorm) {
+    return true;
+  }
+  return false;
+}
+
+function findRegisteredRowForCourse(courseOrItem, regRows) {
+  if (!courseOrItem || !Array.isArray(regRows) || regRows.length === 0) return null;
+  return regRows.find((r) => isSameSubjectIdentity(courseOrItem, r)) || null;
+}
+
+/**
+ * Phân loại 1 môn trong Clipboard so với danh sách Đã ĐK chính thức:
+ * - "planned": Môn chưa đăng ký chính thức (vẽ khối Dự kiến mới, cộng TC & học phí).
+ * - "exact_registered": Môn đã ĐK chính thức và cùng Mã LHP + Tổ TH (hoặc chưa xếp ca) -> Không vẽ lặp trên TKB.
+ * - "swap_preview": Môn đã ĐK chính thức nhưng ghim thử Mã LHP khác hoặc Tổ TH khác -> Vẽ khối ⇄ Ướm đổi, không cộng trùng TC.
+ */
+function classifyPlannedAgainstRegistered(item, regRows) {
+  const regRow = findRegisteredRowForCourse(item, regRows);
+  if (!regRow) {
+    return {
+      mode: "planned",
+      regRow: null,
+      regMaLHP: "",
+      regNhomTH: 0,
+      sameClassDiffGroup: false,
+    };
+  }
+
+  const regMaLHP = String(regRow.MaLopHocPhan || regRow.MaLHP || "").trim();
+  const regNhomTH = Number(regRow.MaNhomThucHanh || 0) || 0;
+  const itemMaLHP = String(item?.maLHP || "").trim();
+  const itemNhomTH = Number(item?.nhomTH || 0) || 0;
+  const hasSchedules = Array.isArray(item?.schedules) && item.schedules.length > 0;
+  const isSpecificClassOrCustom =
+    item?.source === "custom" ||
+    (itemMaLHP.length >= 11 &&
+      itemMaLHP !== String(item?.maHocPhan || "").trim() &&
+      itemMaLHP !== String(item?.maMonHoc || "").trim());
+
+  if (
+    hasSchedules &&
+    isSpecificClassOrCustom &&
+    (itemMaLHP !== regMaLHP || itemNhomTH !== regNhomTH)
+  ) {
+    return {
+      mode: "swap_preview",
+      regRow,
+      regMaLHP,
+      regNhomTH,
+      sameClassDiffGroup: itemMaLHP === regMaLHP && itemNhomTH !== regNhomTH,
+    };
+  }
+
+  return {
+    mode: "exact_registered",
+    regRow,
+    regMaLHP,
+    regNhomTH,
+    sameClassDiffGroup: false,
+  };
+}
 
 function checkScheduleConflicts(candidateBlocks, existingBlocks, ignoreCourseCode = null) {
   const conflicts = [];
   for (const cand of candidateBlocks) {
     for (const ex of existingBlocks) {
+      if (isSameSubjectIdentity(cand, ex)) {
+        continue;
+      }
       if (
         ignoreCourseCode &&
         (String(ex.maMonHoc || "") === String(ignoreCourseCode) ||
@@ -1884,65 +2813,80 @@ function checkScheduleConflicts(candidateBlocks, existingBlocks, ignoreCourseCod
 // =============================================================================
 
 /**
- * Tải tuần tự toàn bộ dữ liệu LHP đã đăng ký + Chi tiết lịch học cho 1 đợt đăng ký (idDot).
- * Có khoảng nghỉ 180ms giữa các request để tránh ASP.NET Session Lock / Force Logout.
+ * Lọc sạch các tiết lịch học không đúng với nhóm thực hành đã đăng ký (hoặc bị sót/trùng từ trước).
  */
-async function fetchFullLhpDataForDot(idDot, onProgress) {
-  const rawData = await fetchLopHocPhanDaDangKy(idDot);
-  if (rawData === null) return null;
+function sanitizeSchedulesAgainstRows(schedules, rows) {
+  if (!Array.isArray(schedules) || !Array.isArray(rows)) return schedules || [];
+  const rowMap = new Map();
+  rows.forEach((r) => {
+    const lhp = String(r.MaLopHocPhan || r.MaLHP || "").trim();
+    const ten = removeVietnameseTones(String(r.TenMonHoc || "").trim().toLowerCase());
+    const nhomTH = r.MaNhomThucHanh != null ? Number(r.MaNhomThucHanh) : 0;
+    if (lhp) rowMap.set(lhp, { nhomTH, ten });
+    if (ten) rowMap.set(ten, { nhomTH, ten });
+  });
 
-  const rows = Array.isArray(rawData)
-    ? rawData
-    : rawData.data || rawData.Data || [];
-  const allSchedules = [];
-
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    const idEncrypted =
-      row.IdLopHocPhanString || row.IDLopHocPhanEncrypted || "";
-    if (!idEncrypted) continue;
-
-    const maNhomTH = row.MaNhomThucHanh != null ? row.MaNhomThucHanh : 0;
-    const tenMon = row.TenMonHoc || "(Không tên)";
-    const maLHP = row.MaLopHocPhan || row.MaLHP || "";
-
-    if (typeof onProgress === "function") {
-      onProgress(i + 1, rows.length, tenMon);
+  return schedules.filter((s) => {
+    const lhp = String(s.maLHP || "").trim();
+    const ten = removeVietnameseTones(String(s.tenMon || "").trim().toLowerCase());
+    const info = rowMap.get(lhp) || rowMap.get(ten);
+    if (!info) return true;
+    // Nếu là tiết thực hành mà sinh viên đã có Tổ TH cụ thể (> 0), chỉ giữ đúng tổ đó
+    if (!s.isLT && info.nhomTH > 0 && s.nhomTH != null && Number(s.nhomTH) > 0) {
+      return Number(s.nhomTH) === info.nhomTH;
     }
+    return true;
+  });
+}
 
-    // Nghỉ 180ms trước mỗi request chi tiết để ASP.NET nhả khóa Session an toàn
-    await new Promise((r) => setTimeout(r, 180));
-
-    try {
-      const detailData = await fetchChiTietLopHocPhan(idEncrypted, maNhomTH);
-      if (!detailData) continue;
-
-      const schedules =
-        detailData.ListLichHoc || (Array.isArray(detailData) ? detailData : []);
-
-      const parsedSchedules = parseRawScheduleList(
-        schedules,
-        tenMon,
-        LHP_COLORS[i % LHP_COLORS.length],
-        maNhomTH,
-        {
-          statusType: "registered",
-          maLHP,
-          maMonHoc: maLHP.length >= 10 ? maLHP.substring(0, 10) : maLHP,
+/**
+ * Tải toàn bộ dữ liệu LHP đã đăng ký + Chi tiết lịch học cho 1 đợt đăng ký (idDot).
+ * ĐỒNG BỘ 100% QUA TAB DKHP ĐANG MỞ (Content Script Proxy).
+ * Tuyệt đối không gửi request fetch ngầm từ Dashboard tránh bị Chrome strip cookie và server reset session.
+ */
+async function fetchFullLhpDataForDot(idDot, onProgress, forceRefresh = false) {
+  // 1. Đồng bộ an toàn 100% qua Content Script của tab DKHP đang mở
+  try {
+    const tabs = await findDkhpTabsOrdered();
+    for (const tab of tabs) {
+      if (!tab.id) continue;
+      if (typeof onProgress === "function") {
+        onProgress(1, 1, "Đang đồng bộ trực tiếp từ tab DKHP...");
+      }
+      const resp = await new Promise((resolve) => {
+        chrome.tabs.sendMessage(tab.id, { action: "syncFullLhp", idDot, forceRefresh }, (r) => {
+          if (chrome.runtime.lastError || !r) resolve(null);
+          else resolve(r);
+        });
+      });
+      if (resp && resp.ok && resp.data && Array.isArray(resp.data.rows)) {
+        if (resp.data.rows.length > 0 || resp.data.emptyConfirmed) {
+          console.log(`[DKHP] Đồng bộ LHP thành công từ tab DKHP (ID ${tab.id}): ${resp.data.rows.length} môn, ${resp.data.schedules.length} lịch.`);
+          return resp.data;
         }
-      );
-
-      allSchedules.push(...parsedSchedules);
-    } catch (e) {
-      console.warn("[DKHP] Lỗi lấy lịch học môn:", tenMon, e);
+      }
     }
+  } catch (err) {
+    console.warn("[DKHP] Lỗi giao tiếp với tab DKHP:", err);
   }
 
-  return {
-    rows,
-    schedules: allSchedules,
-    fetchedAt: Date.now(),
-  };
+  // 2. Không có tab DKHP nào phản hồi: LẤY TỪ STORAGE AN TOÀN (Tuyệt đối KHÔNG gửi fetch ngầm cross-site gây mất session)
+  console.log("[DKHP] Không tìm thấy tab DKHP mở sẵn. Tải dữ liệu từ bộ nhớ đệm an toàn...");
+  const stored = await new Promise((resolve) =>
+    chrome.storage.local.get(["iuh_lhp_data_by_dot", "iuh_lhp_data"], resolve)
+  );
+  if (stored.iuh_lhp_data_by_dot?.[idDot]?.rows?.length > 0) {
+    return stored.iuh_lhp_data_by_dot[idDot];
+  }
+  if (stored.iuh_lhp_data?.length > 0) {
+    return {
+      rows: stored.iuh_lhp_data,
+      schedules: [],
+      fetchedAt: Date.now(),
+    };
+  }
+
+  return null;
 }
 
 function parseRawScheduleList(schedules, tenMon, color, selectedNhomTH = null, extraMeta = {}) {
@@ -1954,8 +2898,15 @@ function parseRawScheduleList(schedules, tenMon, color, selectedNhomTH = null, e
     const lichHoc = sched.LichHoc || "";
     const phong = sched.Phong || "";
     const giangVien = sched.GiangVien || "";
-    const nhomTH = sched.NhomThucHanh != null ? Number(sched.NhomThucHanh) : null;
-    const isLT = sched.IsLyThuyet !== undefined ? Boolean(sched.IsLyThuyet) : nhomTH === null || nhomTH === 0;
+    const rawGroup = sched.NhomThucHanh ?? sched.Nhom ?? sched.NhomTH ?? sched.MaNhom;
+    let nhomTH = rawGroup != null && String(rawGroup).trim() !== "" && !isNaN(Number(rawGroup)) ? Number(rawGroup) : null;
+    if (nhomTH === null && lichHoc) {
+      const gMatch = lichHoc.match(/(?:Nhóm|Tổ)\s*(\d+)/i);
+      if (gMatch) nhomTH = Number(gMatch[1]);
+    }
+    const isLT = sched.IsLyThuyet !== undefined
+      ? Boolean(sched.IsLyThuyet)
+      : (nhomTH === null || nhomTH === 0 || /LT/i.test(lichHoc) || !/\b(TH|Thực hành|Tổ|Nhóm)\b/i.test(lichHoc));
 
     // Nếu lớp có nhiều tổ thực hành và người dùng đã chọn 1 tổ TH cụ thể, chỉ lấy lịch LT + đúng tổ TH đó
     if (
@@ -2029,6 +2980,9 @@ function parseRawScheduleList(schedules, tenMon, color, selectedNhomTH = null, e
 function refreshLhpPlannerView(targetIdDot = null) {
   const activeIdDot = targetIdDot ? String(targetIdDot) : getActiveLhpDot();
   const bundled = _lhpDataByDotCache[activeIdDot] || { rows: [], schedules: [] };
+  if (Array.isArray(bundled.rows) && Array.isArray(bundled.schedules)) {
+    bundled.schedules = sanitizeSchedulesAgainstRows(bundled.schedules, bundled.rows);
+  }
   renderLopHocPhanDaDangKy(bundled, activeIdDot);
   renderLhpLeftCourseList(activeIdDot);
 }
@@ -2064,19 +3018,19 @@ function renderLhpTuitionCard(activeIdDot, regRows, plannedList, ratesInfo) {
     }
   });
 
-  const isPlannedAlreadyReg = (item) => {
-    const lhp = String(item.maLHP || "").trim();
-    const hp = String(item.maHocPhan || "").trim();
-    const mh = String(item.maMonHoc || "").trim();
-    return (lhp && regKeys.has(lhp)) || (hp && regKeys.has(hp)) || (mh && regKeys.has(mh));
-  };
-
   let planTcLT = 0;
   let planTcTH = 0;
   let planFeeEst = 0;
+  let newPlannedCount = 0;
+  let swapPreviewCount = 0;
 
   plannedList.forEach((item) => {
-    if (isPlannedAlreadyReg(item)) return; // Bỏ qua môn đã ĐK chính thức để tránh nhân đôi học phí
+    const rel = classifyPlannedAgainstRegistered(item, regRows);
+    if (rel.mode !== "planned") {
+      if (rel.mode === "swap_preview") swapPreviewCount++;
+      return; // Không nhân đôi tín chỉ & học phí cho môn đã ĐK chính thức (kể cả khi đang ướm đổi lớp)
+    }
+    newPlannedCount++;
     const split = getCourseLtThCredits(item, item.soTC || 0, item);
     planTcLT += split.tcLT;
     planTcTH += split.tcTH;
@@ -2138,7 +3092,7 @@ function renderLhpTuitionCard(activeIdDot, regRows, plannedList, ratesInfo) {
       </div>
 
       <div class="lhp-tuition-stat">
-        <div style="font-size:11.5px; color:var(--text-muted);">📌 Dự kiến xếp thêm (${plannedList.length} môn)</div>
+        <div style="font-size:11.5px; color:var(--text-muted);">📌 Dự kiến xếp thêm (${newPlannedCount} môn${swapPreviewCount > 0 ? ` · ⇄ ${swapPreviewCount} ướm đổi` : ""})</div>
         <div style="font-size:17px; font-weight:700; color:#34d399; margin-top:3px;">
           +${planFeeEst.toLocaleString("vi-VN")} đ
         </div>
@@ -2201,11 +3155,39 @@ function renderLopHocPhanDaDangKy(data, explicitDot = null) {
     !Array.isArray(data) &&
     Array.isArray(data.rows);
   const regRows = isBundled
-    ? data.rows
+    ? (Array.isArray(data.rows) ? data.rows : [])
     : Array.isArray(data)
     ? data
     : data?.data || data?.Data || [];
-  const regSchedules = isBundled && Array.isArray(data.schedules) ? data.schedules : [];
+  const rawRegSchedules = isBundled && Array.isArray(data.schedules) ? data.schedules : [];
+  let regSchedules = sanitizeSchedulesAgainstRows(rawRegSchedules, regRows);
+
+  // Tự động khôi phục lịch học nếu danh sách regRows có môn mà regSchedules chưa có
+  regRows.forEach((r, idx) => {
+    const lhp = String(r.MaLopHocPhan || r.MaLHP || "").trim();
+    const ten = r.TenMonHoc || "";
+    const idEnc = r.IdLopHocPhanString || r.IDLopHocPhanEncrypted || "";
+    const hasSched = regSchedules.some(
+      (s) => (s.maLHP && s.maLHP === lhp) || (s.tenMon && s.tenMon === ten)
+    );
+    if (!hasSched && idEnc) {
+      const seedDetail = _lhpClassDetailCache[idEnc] || [];
+      if (seedDetail.length > 0) {
+        const parsed = parseRawScheduleList(
+          seedDetail,
+          ten,
+          LHP_COLORS[idx % LHP_COLORS.length],
+          r.MaNhomThucHanh,
+          {
+            statusType: "registered",
+            maLHP: lhp,
+            maMonHoc: lhp.length >= 10 ? lhp.substring(0, 10) : lhp,
+          }
+        );
+        regSchedules.push(...parsed);
+      }
+    }
+  });
 
   const plannedList = _lhpPlannedByDot[activeIdDot] || [];
   if (pinnedTabCountEl) pinnedTabCountEl.textContent = String(plannedList.length);
@@ -2216,41 +3198,87 @@ function renderLopHocPhanDaDangKy(data, explicitDot = null) {
   const ratesInfo = inferTuitionRatesForDot(activeIdDot);
   renderLhpTuitionCard(activeIdDot, regRows, plannedList, ratesInfo);
 
-  const regKeys = new Set();
-  regRows.forEach((r) => {
-    const lhp = String(r.MaLopHocPhan || r.MaLHP || "").trim();
-    const mh = String(r.MaMonHoc || "").trim();
-    if (lhp) regKeys.add(lhp);
-    if (mh) regKeys.add(mh);
-    if (lhp.length >= 10) regKeys.add(lhp.substring(0, 10));
-    if (lhp.length >= 10) regKeys.add(lhp.substring(4, 10));
+  if (data && typeof data === "object" && data.profile?.mssv) {
+    updateActiveAccountBadgeUI(data.profile);
+  }
+
+  // Phân loại toàn bộ các môn trong Clipboard so với danh sách Đã ĐK chính thức
+  const plannedRelations = new Map();
+  const swapByRegRow = new Map();
+  plannedList.forEach((item) => {
+    const rel = classifyPlannedAgainstRegistered(item, regRows);
+    plannedRelations.set(item.id, rel);
+    if (rel.mode === "swap_preview" && rel.regRow) {
+      swapByRegRow.set(rel.regRow, { item, rel });
+    }
   });
 
-  const isPlannedAlreadyReg = (item) => {
-    const lhp = String(item.maLHP || "").trim();
-    const hp = String(item.maHocPhan || "").trim();
-    const mh = String(item.maMonHoc || "").trim();
-    return (lhp && regKeys.has(lhp)) || (hp && regKeys.has(hp)) || (mh && regKeys.has(mh));
-  };
+  // Khớp ca giữ nguyên (VD cùng tiết LT khi chỉ ướm đổi Tổ TH) để tránh vẽ 2 khối trùng khít nhau
+  const makeSlotSig = (s) =>
+    `${Number(s.col)}_${Number(s.start)}_${Number(s.end)}_${s.isLT === false ? "TH" : "LT"}`;
+  const sharedSwapSlotByPlannedId = new Map();
 
-  // Kết hợp lịch học Đã ĐK + lịch học Dự kiến
-  const combinedSchedules = [
-    ...regSchedules.map((s) => ({ ...s, statusType: "registered" })),
-  ];
+  // Kết hợp lịch học Đã ĐK + lịch học Dự kiến mới + lịch Ướm đổi lớp (swap_preview)
+  const combinedSchedules = [];
+
+  regSchedules.forEach((s) => {
+    const matchedRegRow = findRegisteredRowForCourse(s, regRows);
+    const activeSwap = matchedRegRow ? swapByRegRow.get(matchedRegRow) : null;
+    if (!activeSwap) {
+      combinedSchedules.push({
+        ...s,
+        statusType: "registered",
+      });
+      return;
+    }
+
+    const sig = makeSlotSig(s);
+    const swapHasIdenticalSlot = (activeSwap.item.schedules || []).some(
+      (sw) => makeSlotSig(sw) === sig
+    );
+
+    if (swapHasIdenticalSlot) {
+      if (!sharedSwapSlotByPlannedId.has(activeSwap.item.id)) {
+        sharedSwapSlotByPlannedId.set(activeSwap.item.id, new Set());
+      }
+      sharedSwapSlotByPlannedId.get(activeSwap.item.id).add(sig);
+      combinedSchedules.push({
+        ...s,
+        statusType: "registered",
+        isSharedWithSwap: true,
+      });
+    } else {
+      combinedSchedules.push({
+        ...s,
+        statusType: "registered",
+        isSupersededBySwap: true,
+      });
+    }
+  });
 
   plannedList.forEach((item, idx) => {
-    if (isPlannedAlreadyReg(item)) return; // Không nhân đôi lịch trên TKB nếu môn đã ĐK chính thức
+    const rel = plannedRelations.get(item.id) || classifyPlannedAgainstRegistered(item, regRows);
+    if (rel.mode === "exact_registered") return; // Không nhân đôi lịch nếu cùng đúng lớp & tổ TH đã ĐK
+
     const color = item.color || LHP_COLORS[(regRows.length + idx) % LHP_COLORS.length];
+    const sharedSet = sharedSwapSlotByPlannedId.get(item.id) || null;
+
     (item.schedules || []).forEach((s) => {
+      if (rel.mode === "swap_preview" && sharedSet && sharedSet.has(makeSlotSig(s))) {
+        return; // Ca LT không đổi đã được giữ trên khối Đã ĐK
+      }
       combinedSchedules.push({
         ...s,
         tenMon: item.tenMonHoc,
         color,
-        statusType: "planned",
+        statusType: rel.mode === "swap_preview" ? "swap_preview" : "planned",
         plannedId: item.id,
         maMonHoc: item.maMonHoc,
         maHocPhan: item.maHocPhan,
         maLHP: item.maLHP,
+        swapFromMaLHP: rel.regMaLHP || "",
+        swapFromNhomTH: rel.regNhomTH || 0,
+        sameClassDiffGroup: Boolean(rel.sameClassDiffGroup),
       });
     });
   });
@@ -2308,15 +3336,17 @@ function renderLopHocPhanDaDangKy(data, explicitDot = null) {
         ${escapeHtml(row.TrangThaiLopHocPhan || row.TrangThaiLHP || "Đã đăng ký")}
       </td>
       <td style="text-align:center;">
-        <button type="button" class="lhp-mini-btn btn-copy-single-lhp" data-code="${escapeHtml(maLHP)}" title="Copy Mã LHP">📋</button>
+        <button type="button" class="lhp-mini-btn btn-copy-single-lhp" data-code="${escapeHtml(maLHP)}" aria-label="Sao chép mã lớp học phần ${escapeHtml(maLHP)}" title="Copy Mã LHP">📋</button>
       </td>
     `;
     tbody.appendChild(tr);
   });
 
-  // 2. Render các môn Đang ghim Dự kiến
+  // 2. Render các môn Đang ghim Dự kiến & Ướm đổi lớp
   plannedList.forEach((item) => {
-    const alreadyReg = isPlannedAlreadyReg(item);
+    const rel = plannedRelations.get(item.id) || classifyPlannedAgainstRegistered(item, regRows);
+    const alreadyReg = rel.mode !== "planned";
+    const isSwap = rel.mode === "swap_preview";
     const soTC = parseInt(item.soTC || 0, 10) || 0;
     if (!alreadyReg) {
       totalTC += soTC;
@@ -2338,8 +3368,25 @@ function renderLopHocPhanDaDangKy(data, explicitDot = null) {
         .join(", ") || "Chưa gán tiết";
 
     let statusHtml = "";
-    if (alreadyReg) {
-      statusHtml = `<span style="color:#34d399;font-weight:600;font-size:11.5px;">✓ Đã đăng ký chính thức</span>`;
+    if (isSwap) {
+      const fromShort = rel.regMaLHP ? `..${rel.regMaLHP.slice(-2)}` : "lớp cũ";
+      const toShort = item.maLHP ? `..${String(item.maLHP).slice(-2)}` : "lớp mới";
+      const swapDesc = rel.sameClassDiffGroup
+        ? `Đổi Tổ ${rel.regNhomTH || "—"} → Tổ ${item.nhomTH || "—"}`
+        : `Đổi ${fromShort}${rel.regNhomTH ? `(Tổ ${rel.regNhomTH})` : ""} → ${toShort}${item.nhomTH ? `(Tổ ${item.nhomTH})` : ""}`;
+      statusHtml += `<div style="color:#38bdf8;font-weight:600;font-size:11.5px;">⇄ ${escapeHtml(swapDesc)}</div>`;
+      statusHtml += `<div style="color:var(--text-muted);font-size:10.5px;">Chỉ ướm lịch · Không tự hủy lớp ĐK</div>`;
+
+      const conflictList = checkScheduleConflicts(
+        item.schedules || [],
+        combinedSchedules,
+        item.maMonHoc || item.maHocPhan
+      );
+      if (conflictList.length > 0) {
+        statusHtml += `<div style="color:#f87171;font-weight:600;font-size:11px;margin-top:2px;">⚠️ ${escapeHtml(conflictList[0].detail)}</div>`;
+      }
+    } else if (alreadyReg) {
+      statusHtml = `<span style="color:#60a5fa;font-weight:600;font-size:11.5px;">✓ Trùng lớp đã đăng ký chính thức</span>`;
     } else {
       const conflictList = checkScheduleConflicts(
         item.schedules || [],
@@ -2364,17 +3411,33 @@ function renderLopHocPhanDaDangKy(data, explicitDot = null) {
     }
 
     const codeKey = String(item.maMonHoc || item.maHocPhan || "").trim();
+    const badgeBg = isSwap
+      ? "rgba(14,165,233,0.16)"
+      : alreadyReg
+      ? "rgba(59,130,246,0.18)"
+      : "rgba(16,185,129,0.16)";
+    const badgeColor = isSwap ? "#38bdf8" : alreadyReg ? "#60a5fa" : "#34d399";
+    const badgeBorder = isSwap
+      ? "1px dashed rgba(56,189,248,0.65)"
+      : alreadyReg
+      ? "1px solid rgba(59,130,246,0.4)"
+      : "1px dashed rgba(52,211,153,0.6)";
+    const badgeLabel = isSwap ? "⇄ Ướm đổi" : alreadyReg ? "✅ Đã ĐK" : "📌 Dự kiến";
 
     const tr = document.createElement("tr");
-    tr.style.background = alreadyReg ? "rgba(59, 130, 246, 0.04)" : "rgba(16, 185, 129, 0.05)";
+    tr.style.background = isSwap
+      ? "rgba(14, 165, 233, 0.05)"
+      : alreadyReg
+      ? "rgba(59, 130, 246, 0.04)"
+      : "rgba(16, 185, 129, 0.04)";
     tr.innerHTML = `
       <td style="text-align:center;">${stt++}</td>
       <td style="text-align:center;">
-        <span style="background:${alreadyReg ? "rgba(59,130,246,0.18)" : "rgba(16,185,129,0.18)"};color:${alreadyReg ? "#60a5fa" : "#34d399"};border:1px ${alreadyReg ? "solid rgba(59,130,246,0.4)" : "dashed rgba(52,211,153,0.6)"};padding:2px 7px;border-radius:99px;font-size:11px;font-weight:600;white-space:nowrap;">
-          ${alreadyReg ? "✅ Đã ĐK" : "📌 Dự kiến"}
+        <span style="background:${badgeBg};color:${badgeColor};border:${badgeBorder};padding:2px 7px;border-radius:99px;font-size:11px;font-weight:600;white-space:nowrap;">
+          ${badgeLabel}
         </span>
       </td>
-      <td style="font-family:monospace;font-size:12px;font-weight:600;color:#34d399;">
+      <td style="font-family:monospace;font-size:12px;font-weight:600;color:${badgeColor};">
         ${escapeHtml(item.maLHP || item.maHocPhan || item.maMonHoc || "")}
       </td>
       <td style="text-align:left;padding-left:10px;font-weight:600;">
@@ -2397,14 +3460,18 @@ function renderLopHocPhanDaDangKy(data, explicitDot = null) {
         </button>
       </td>
       <td style="text-align:center;">${item.nhomTH ? `Tổ ${item.nhomTH}` : "—"}</td>
-      <td style="text-align:right;font-size:12px;font-weight:700;color:#34d399;">
-        ~${estFee.toLocaleString("vi-VN")} đ
+      <td style="text-align:right;font-size:12px;font-weight:700;color:${alreadyReg ? "var(--text-muted)" : "#34d399"};" title="${alreadyReg ? "Môn đã tính trong học phí Đã ĐK chính thức (không cộng trùng)" : ""}">
+        ${alreadyReg ? "Đã tính ở ĐK" : `~${estFee.toLocaleString("vi-VN")} đ`}
       </td>
       <td style="font-size:11.5px;">${statusHtml}</td>
       <td style="text-align:center;white-space:nowrap;">
-        <button type="button" class="lhp-mini-btn btn-autoreg-single-lhp" data-code="${escapeHtml(item.maMonHoc || item.maHocPhan || "")}" style="background:rgba(16,185,129,0.18);color:#34d399;border-color:rgba(16,185,129,0.4);" title="Tự động đăng ký môn này lên cổng DKHP">🚀 ĐK</button>
-        <button type="button" class="lhp-mini-btn btn-copy-single-lhp" data-code="${escapeHtml(item.maLHP || item.maHocPhan || "")}" title="Copy Mã LHP">📋</button>
-        <button type="button" class="lhp-mini-btn danger btn-unpin-planned" data-id="${escapeHtml(item.id)}" title="Bỏ ghim môn dự kiến này">✕</button>
+        ${
+          alreadyReg
+            ? ""
+            : `<button type="button" class="lhp-mini-btn btn-autoreg-single-lhp" data-code="${escapeHtml(item.maMonHoc || item.maHocPhan || "")}" style="background:rgba(16,185,129,0.18);color:#34d399;border-color:rgba(16,185,129,0.4);" title="Tự động đăng ký môn này lên cổng DKHP">🚀 ĐK</button>`
+        }
+        <button type="button" class="lhp-mini-btn btn-copy-single-lhp" data-code="${escapeHtml(item.maLHP || item.maHocPhan || "")}" aria-label="Sao chép mã lớp học phần ${escapeHtml(item.maLHP || item.maHocPhan || "")}" title="Copy Mã LHP">📋</button>
+        <button type="button" class="lhp-mini-btn danger btn-unpin-planned" data-id="${escapeHtml(item.id)}" title="${isSwap ? "Bỏ ghim lớp ướm đổi này" : "Bỏ ghim môn dự kiến này"}">✕</button>
       </td>
     `;
     tbody.appendChild(tr);
@@ -2507,7 +3574,9 @@ function renderLhpCalendar(allSchedules = [], ghostSchedules = [], activeIdDot =
   const container = document.getElementById("lhp-calendar-container");
   if (!container) return;
 
-  const hasPlannedBlocks = Array.isArray(allSchedules) && allSchedules.some((s) => s.statusType === "planned");
+  const hasPlannedBlocks =
+    Array.isArray(allSchedules) &&
+    allSchedules.some((s) => s.statusType === "planned" || s.statusType === "swap_preview");
 
   container.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin: 0 0 12px 2px;">
@@ -2520,7 +3589,7 @@ function renderLhpCalendar(allSchedules = [], ghostSchedules = [], activeIdDot =
                 id="btn-cal-clear-keep-clipboard"
                 class="lhp-mini-btn danger"
                 style="padding:3px 9px; font-size:11px;"
-                title="Gỡ toàn bộ các ca dự kiến trên lịch nhưng vẫn giữ nguyên môn học trong Clipboard"
+                title="Gỡ toàn bộ các ca dự kiến / ướm đổi trên lịch nhưng vẫn giữ nguyên môn học trong Clipboard"
               >
                 🧹 Clear lịch dự kiến (Giữ Clipboard)
               </button>`
@@ -2529,16 +3598,20 @@ function renderLhpCalendar(allSchedules = [], ghostSchedules = [], activeIdDot =
       </div>
       <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:11.5px; color:var(--text-muted);">
         <span style="display:inline-flex;align-items:center;gap:5px;">
-          <span style="width:12px;height:12px;border-radius:3px;background:#3B82F6;display:inline-block;"></span>
-          ✅ Đã ĐK chính thức
+          <span style="width:12px;height:12px;border-radius:3px;background:rgba(30,58,138,0.75);border:1px solid rgba(96,165,250,0.5);border-left:3px solid #60a5fa;display:inline-block;box-sizing:border-box;"></span>
+          Đã ĐK
         </span>
         <span style="display:inline-flex;align-items:center;gap:5px;">
-          <span style="width:12px;height:12px;border-radius:3px;background:rgba(16,185,129,0.35);border:2px dashed #34d399;display:inline-block;"></span>
-          📌 Dự kiến (Bấm ✕ để gỡ ca)
+          <span style="width:12px;height:12px;border-radius:3px;background:rgba(6,78,59,0.65);border:1.5px dashed #34d399;display:inline-block;box-sizing:border-box;"></span>
+          Dự kiến mới
         </span>
         <span style="display:inline-flex;align-items:center;gap:5px;">
-          <span style="width:12px;height:12px;border-radius:3px;background:rgba(239,68,68,0.35);border:2px solid #ef4444;display:inline-block;"></span>
-          ⚠️ Trùng tiết học
+          <span style="width:12px;height:12px;border-radius:3px;background:rgba(12,74,110,0.75);border:1.5px dashed #38bdf8;display:inline-block;box-sizing:border-box;"></span>
+          ⇄ Ướm đổi lớp
+        </span>
+        <span style="display:inline-flex;align-items:center;gap:5px;">
+          <span style="width:12px;height:12px;border-radius:3px;background:rgba(153,27,27,0.65);border:1.5px solid #f87171;display:inline-block;box-sizing:border-box;"></span>
+          ⚠️ Trùng tiết
         </span>
       </div>
     </div>
@@ -2600,76 +3673,130 @@ function renderLhpCalendar(allSchedules = [], ghostSchedules = [], activeIdDot =
 
   const safeGhosts = Array.isArray(ghostSchedules) ? ghostSchedules : [];
 
-  // Phát hiện các cặp bị trùng lịch giữa CÁC MÔN KHÁC NHAU
+  // Phát hiện các cặp bị trùng lịch giữa CÁC MÔN KHÁC NHAU (không bao giờ báo trùng với chính môn đang ướm đổi)
   const hasConflictWithOthers = (ev, idx) => {
     return safeSchedules.some((other, oIdx) => {
       if (oIdx === idx) return false;
-      if (
-        ev.tenMon &&
-        other.tenMon &&
-        removeVietnameseTones(ev.tenMon).trim() === removeVietnameseTones(other.tenMon).trim() &&
-        ev.statusType === other.statusType
-      ) {
-        return false;
-      }
+      if (isSameSubjectIdentity(ev, other)) return false;
       if (Number(ev.col) !== Number(other.col)) return false;
-      return !(Number(ev.end) < Number(other.start) || Number(ev.start) > Number(other.end));
+      const timeOverlap = !(Number(ev.end) < Number(other.start) || Number(ev.start) > Number(other.end));
+      if (!timeOverlap) return false;
+      if (ev.startDate && ev.endDate && other.startDate && other.endDate) {
+        return !(ev.endDate < other.startDate || ev.startDate > other.endDate);
+      }
+      return true;
     });
   };
 
+  // Tính chia cột 50/50 khi 2 khối bất kỳ trong cùng 1 ngày có giao tiết để không đè khuất nhau
+  const splitRoles = new Array(safeSchedules.length).fill("");
+  for (let i = 0; i < safeSchedules.length; i++) {
+    for (let j = i + 1; j < safeSchedules.length; j++) {
+      const a = safeSchedules[i];
+      const b = safeSchedules[j];
+      if (Number(a.col) !== Number(b.col)) continue;
+      const overlaps = !(Number(a.end) < Number(b.start) || Number(a.start) > Number(b.end));
+      if (!overlaps) continue;
+      if (!splitRoles[i] && !splitRoles[j]) {
+        const aIsReg = a.statusType === "registered";
+        const bIsReg = b.statusType === "registered";
+        if (bIsReg && !aIsReg) {
+          splitRoles[j] = "left";
+          splitRoles[i] = "right";
+        } else {
+          splitRoles[i] = "left";
+          splitRoles[j] = "right";
+        }
+      } else if (splitRoles[i] === "left" && !splitRoles[j]) {
+        splitRoles[j] = "right";
+      } else if (splitRoles[i] === "right" && !splitRoles[j]) {
+        splitRoles[j] = "left";
+      }
+    }
+  }
+
   safeSchedules.forEach((ev, idx) => {
+    const isSwap = ev.statusType === "swap_preview";
     const isPlanned = ev.statusType === "planned";
+    const isRemovable = isPlanned || isSwap;
     const isConflict = hasConflictWithOthers(ev, idx);
     const loai = ev.isLT === false ? "TH" : "LT";
+    const rawLhp = String(ev.maLHP || "").trim();
+    const shortLhp = rawLhp.length >= 11 ? rawLhp.slice(-2) : "";
+
+    let variantCls = "cal-block--registered";
+    if (isConflict) {
+      variantCls = "cal-block--conflict";
+    } else if (isSwap) {
+      variantCls = "cal-block--swap";
+    } else if (isPlanned) {
+      variantCls = "cal-block--planned";
+    } else if (ev.isSupersededBySwap) {
+      variantCls = "cal-block--registered cal-block--superseded";
+    }
+
+    const splitCls =
+      splitRoles[idx] === "left"
+        ? "cal-block--split-left"
+        : splitRoles[idx] === "right"
+        ? "cal-block--split-right"
+        : "";
+
+    let tagText = "";
+    if (isConflict) {
+      tagText = `⚠️ Trùng${shortLhp ? ` · ..${shortLhp}` : ""}`;
+    } else if (isSwap) {
+      tagText =
+        ev.sameClassDiffGroup && ev.nhomTH
+          ? `⇄ Tổ ${ev.nhomTH}`
+          : `⇄ Đổi ${shortLhp ? `..${shortLhp}` : "lớp"}${ev.nhomTH ? `·T${ev.nhomTH}` : ""}`;
+    } else if (isPlanned) {
+      tagText = `📌 ${shortLhp ? `..${shortLhp}` : "Dự kiến"}${ev.nhomTH ? `·T${ev.nhomTH}` : ""}`;
+    } else if (ev.isSupersededBySwap) {
+      tagText = `Đang ĐK${shortLhp ? ` · ..${shortLhp}` : ""}${ev.nhomTH ? `·T${ev.nhomTH}` : ""}`;
+    } else if (ev.isSharedWithSwap) {
+      tagText = `Giữ ${loai}${shortLhp ? ` · ..${shortLhp}` : ""}`;
+    } else {
+      tagText = `${loai}${ev.nhomTH ? ` · Tổ ${ev.nhomTH}` : ""}${shortLhp ? ` · ..${shortLhp}` : ""}`;
+    }
 
     const block = document.createElement("div");
-    block.style.cssText = `
-      grid-column: ${ev.col};
-      grid-row: ${ev.start + 1} / ${ev.end + 2};
-      background: ${isConflict ? "rgba(220, 38, 38, 0.88)" : ev.color || "#3B82F6"};
-      color: #fff;
-      margin: 2px;
-      border-radius: 6px;
-      padding: 5px 6px;
-      box-shadow: 0 2px 6px rgba(0,0,0,0.28);
-      border: ${
-        isConflict
-          ? "2px solid #fca5a5"
-          : isPlanned
-          ? "2px dashed #a7f3d0"
-          : "1px solid rgba(255,255,255,0.2)"
-      };
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-      z-index: ${isConflict ? 15 : isPlanned ? 12 : 10};
-      position: relative;
-    `;
+    block.className = `cal-block ${variantCls} ${splitCls}`.trim();
+    block.style.gridColumn = String(ev.col);
+    block.style.gridRow = `${ev.start + 1} / ${ev.end + 2}`;
 
-    block.title = `${isPlanned ? "[📌 DỰ KIẾN] " : "[✅ ĐÃ ĐK] "}${ev.tenMon} (${loai})\nPhòng: ${ev.phong || "—"}\nGV: ${ev.giangVien || "—"}\nTiết: ${ev.start}-${ev.end}${isConflict ? "\n⚠️ CẢNH BÁO: Bị trùng tiết học!" : ""}`;
+    const modeTitle = isSwap
+      ? `[⇄ ƯỚM ĐỔI LỚP${ev.swapFromMaLHP ? ` từ ${ev.swapFromMaLHP}` : ""}] `
+      : isPlanned
+      ? "[📌 DỰ KIẾN] "
+      : ev.isSupersededBySwap
+      ? "[ĐANG ĐK - Sẽ thay nếu đổi lớp] "
+      : "[✅ ĐÃ ĐK] ";
+
+    block.title = `${modeTitle}${ev.tenMon} (${loai})\nMã LHP: ${rawLhp || "—"}${ev.nhomTH ? ` (Tổ ${ev.nhomTH})` : ""}\nPhòng: ${ev.phong || "—"}\nGV: ${ev.giangVien || "—"}\nTiết: ${ev.start}-${ev.end}${isConflict ? "\n⚠️ CẢNH BÁO: Bị trùng tiết học với môn khác!" : ""}`;
 
     block.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:4px;">
-        <div style="font-weight:700;margin-bottom:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.2;font-size:11px;">
-          ${isConflict ? "⚠️ " : isPlanned ? "📌 " : ""}${escapeHtml(ev.tenMon || "")}
-        </div>
+      <div class="cal-block-top">
+        <span class="cal-block-tag">${escapeHtml(tagText)}</span>
         ${
-          isPlanned && ev.plannedId
-            ? `<button type="button" class="cal-unpin-btn" data-id="${escapeHtml(ev.plannedId)}" title="Gỡ ca học dự kiến này khỏi lịch (vẫn giữ môn trong Clipboard)" style="background:rgba(0,0,0,0.35);border:none;color:#fff;border-radius:4px;font-size:10px;padding:1px 4px;cursor:pointer;line-height:1;">✕</button>`
+          isRemovable && ev.plannedId
+            ? `<button type="button" class="cal-unpin-btn" data-id="${escapeHtml(ev.plannedId)}" aria-label="Gỡ ca ${escapeHtml(ev.tenMon || "")}" title="${isSwap ? "Hủy ướm đổi lớp này (quay về lớp đang ĐK)" : "Gỡ ca học dự kiến này khỏi lịch (vẫn giữ môn trong Clipboard)"}">✕</button>`
             : ""
         }
       </div>
-      <div style="font-size: 10px; opacity: 0.9;">📍 ${escapeHtml(ev.phong || "Chưa rõ")}</div>
-      <div style="font-size: 10px; opacity: 0.9; margin-top: 1px;">
-        ${loai === "TH" ? "🔬" : "📖"} ${loai}${ev.nhomTH ? ` (Tổ ${ev.nhomTH})` : ""}
-      </div>
+      <div class="cal-block-title">${escapeHtml(ev.tenMon || "")}</div>
+      <div class="cal-block-meta">📍 ${escapeHtml(ev.phong || "Chưa rõ")} &bull; ${loai}</div>
     `;
 
     const unpinBtn = block.querySelector(".cal-unpin-btn");
     if (unpinBtn) {
       unpinBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        clearSinglePlannedScheduleKeepClipboard(activeIdDot || getActiveLhpDot(), ev.plannedId);
+        if (isSwap) {
+          removePlannedItemById(activeIdDot || getActiveLhpDot(), ev.plannedId);
+        } else {
+          clearSinglePlannedScheduleKeepClipboard(activeIdDot || getActiveLhpDot(), ev.plannedId);
+        }
       });
     }
 
@@ -2824,8 +3951,14 @@ function renderLhpLeftCourseList(activeIdDot = null) {
         const data = await fetchChuongTrinhKhung();
         if (data) {
           _ctkCache = data;
+          _ctkOwnerMssv = _activeOwnerMssv || "";
           buildCtkIndex(data);
-          chrome.storage.local.set({ iuh_ctk_data: data });
+          chrome.storage.local.set({
+            iuh_ctk_data: data,
+            iuh_ctk_owner_mssv: _ctkOwnerMssv,
+          });
+          sanitizePlannedCoursesAgainstCtk(data, _activeOwnerMssv);
+          saveLhpPlannerState();
           refreshLhpPlannerView(dot);
         } else {
           alert("Vui lòng đăng nhập trang dkhp.iuh.edu.vn trước khi tải.");
@@ -2940,8 +4073,18 @@ function renderLhpLeftCourseList(activeIdDot = null) {
 
   courses.forEach((course) => {
     const codeKey = course.maMonHoc || course.maHocPhan;
-    const pinned = isCoursePinned(course);
+    const pinnedItem = plannedList.find(
+      (p) =>
+        p.maMonHoc === course.maMonHoc ||
+        p.maHocPhan === course.maHocPhan ||
+        p.maMonHoc === course.maHocPhan
+    );
+    const pinned = Boolean(pinnedItem);
     const registered = isCourseRegistered(course);
+    const pinnedRel = pinnedItem
+      ? classifyPlannedAgainstRegistered(pinnedItem, regRows)
+      : null;
+    const isSwapPinned = pinnedRel?.mode === "swap_preview";
     const isExpanded = _lhpExpandedCourseCode === codeKey;
 
     const split = getCourseLtThCredits(course.ctkHp || course, course.soTC);
@@ -2956,7 +4099,7 @@ function renderLhpLeftCourseList(activeIdDot = null) {
     card.className = `lhp-course-card ${pinned ? "is-pinned" : ""} ${registered ? "is-registered" : ""} ${isExpanded ? "expanded" : ""}`;
 
     card.innerHTML = `
-      <div class="lhp-course-header">
+      <div class="lhp-course-header" role="button" tabindex="0" aria-expanded="${isExpanded ? "true" : "false"}">
         <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
           <div style="font-weight:700; font-size:13px; color:var(--text-main); line-height:1.35;">
             ${course.isOpenOnDkhp ? `<span title="Môn đang mở ĐK trên DKHP" style="color:#34d399;">●</span> ` : ""}
@@ -2975,7 +4118,9 @@ function renderLhpLeftCourseList(activeIdDot = null) {
           </span>
           <span>
             ${
-              registered
+              registered && isSwapPinned
+                ? `<span style="color:#60a5fa;font-weight:700;">✅ Đã ĐK</span> <span style="color:#38bdf8;font-weight:700;">&bull; ⇄ Ướm đổi</span>`
+                : registered
                 ? `<span style="color:#60a5fa;font-weight:700;">✅ Đã ĐK</span>`
                 : pinned
                 ? `<span style="color:#34d399;font-weight:700;">📌 Đã ghim</span>`
@@ -2992,33 +4137,47 @@ function renderLhpLeftCourseList(activeIdDot = null) {
               </div>`
             : ""
         }
-
-        ${
-          !prereqEval.ok
-            ? `<div style="background:rgba(245,158,11,0.12); border-left:3px solid #f59e0b; padding:5px 8px; border-radius:4px; font-size:11px; color:#fbbf24;">
-                ${prereqEval.warnings.map((w) => `<div>⚠️ ${escapeHtml(w.label)}</div>`).join("")}
-                ${
-                  prereqEval.missingSongHanhCodes.length > 0
-                    ? `<button type="button" class="lhp-mini-btn btn-pin-song-hanh" data-codes="${escapeHtml(prereqEval.missingSongHanhCodes.join(","))}" style="margin-top:4px; padding:2px 7px; font-size:10.5px;">
-                        ➕ Ghim luôn môn Song hành (c) đi kèm
-                      </button>`
-                    : ""
-                }
-              </div>`
-            : ""
-        }
       </div>
+
+      ${
+        !prereqEval.ok
+          ? `<div style="margin:0 12px 10px; background:rgba(245,158,11,0.12); border-left:3px solid #f59e0b; padding:5px 8px; border-radius:4px; font-size:11px; color:#fbbf24;">
+              ${prereqEval.warnings.map((w) => `<div>⚠️ ${escapeHtml(w.label)}</div>`).join("")}
+              ${
+                prereqEval.missingSongHanhCodes.length > 0
+                  ? `<button type="button" class="lhp-mini-btn btn-pin-song-hanh" data-codes="${escapeHtml(prereqEval.missingSongHanhCodes.join(","))}" style="margin-top:4px; padding:2px 7px; font-size:10.5px;">
+                      ➕ Ghim luôn môn Song hành (c) đi kèm
+                    </button>`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
 
       <div class="lhp-course-body" id="lhp-course-body-${escapeHtml(codeKey)}"></div>
     `;
 
     const headerEl = card.querySelector(".lhp-course-header");
-    headerEl.addEventListener("click", (e) => {
+    const toggleCourseCard = (e) => {
       if (e.target.closest("[data-ctk-code]") || e.target.closest(".btn-pin-song-hanh")) {
         return;
       }
       _lhpExpandedCourseCode = _lhpExpandedCourseCode === codeKey ? null : codeKey;
       renderLhpLeftCourseList(dot);
+    };
+    headerEl.addEventListener("click", toggleCourseCard);
+    headerEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        toggleCourseCard(e);
+      } else if (e.key === " ") {
+        e.preventDefault();
+      }
+    });
+    headerEl.addEventListener("keyup", (e) => {
+      if (e.key === " ") {
+        toggleCourseCard(e);
+      }
     });
 
     const btnSongHanh = card.querySelector(".btn-pin-song-hanh");
@@ -3045,16 +4204,35 @@ function renderLhpLeftCourseList(activeIdDot = null) {
 
 /**
  * Làm mới sĩ số các lớp học phần của môn đang mở (tự động mỗi 2 phút hoặc khi bấm nút).
+ * Trả về { ok, reason } để UI khôi phục trạng thái nút hoặc cảnh báo nếu hết phiên.
  */
 async function refreshCourseSiSo(course, activeIdDot, bodyEl) {
-  // Khong chen request khi dang tai du lieu / dang chay dang ky / da bi WAF chan
-  if (_isFetchingLhp || _autoRegIsRunning || _dkhpBlocked) return;
+  const setStatusNote = (msg, color) => {
+    if (bodyEl && document.body.contains(bodyEl)) {
+      const statusNote = bodyEl.querySelector(".lhp-siso-status-note");
+      if (statusNote) {
+        statusNote.textContent = msg;
+        statusNote.style.color = color;
+      }
+    }
+  };
+
+  // Không chen request khi đang tải dữ liệu / đang chạy đăng ký / đã bị WAF chặn
+  if (_isFetchingLhp || _autoRegIsRunning || _dkhpBlocked) {
+    const busyMsg = _dkhpBlocked
+      ? "⛔ Tạm dừng do cổng DKHP chặn (WAF)"
+      : "⏳ Hệ thống đang xử lý tác vụ khác, thử lại sau...";
+    setStatusNote(busyMsg, _dkhpBlocked ? "#f87171" : "#fbbf24");
+    return { ok: false, reason: "busy" };
+  }
   const codeKey = course.maMonHoc || course.maHocPhan;
   const classCacheKey = `${activeIdDot}_${codeKey}`;
   const currentList = _lhpOpenClassesByCourse[classCacheKey];
-  if (!Array.isArray(currentList) || currentList.length === 0) return;
+  if (!Array.isArray(currentList) || currentList.length === 0) {
+    return { ok: false, reason: "empty" };
+  }
 
-  // Gọi API lấy lại sĩ số mới nhất từ DKHP
+  // Gọi API lấy lại sĩ số mới nhất từ DKHP (đi qua First-Party Tab Proxy nếu có tab DKHP mở)
   const prevMap = {};
   currentList.forEach((c) => {
     const k = c.MaLopHocPhan || c.MaLHP;
@@ -3066,7 +4244,14 @@ async function refreshCourseSiSo(course, activeIdDot, bodyEl) {
     activeIdDot,
     course.maHocPhan
   );
-  if (!raw) return;
+  if (raw === null) {
+    setStatusNote("⚠️ Hết phiên DKHP hoặc chưa mở tab dkhp.iuh.edu.vn", "#f87171");
+    return { ok: false, reason: "unauthenticated" };
+  }
+  if (raw && raw.serverBusy) {
+    setStatusNote(`⏳ ${raw.message || "Máy chủ bận"}`, "#fbbf24");
+    return { ok: false, reason: "serverBusy" };
+  }
 
   const freshList = Array.isArray(raw) ? raw : raw.data || raw.Data || [];
   if (freshList.length > 0) {
@@ -3082,18 +4267,25 @@ async function refreshCourseSiSo(course, activeIdDot, bodyEl) {
     saveLhpPlannerState();
     if (bodyEl && document.body.contains(bodyEl)) {
       const classesArea = bodyEl.querySelector(".lhp-open-classes-area");
-      renderOpenClassesForCourse(classesArea, course, activeIdDot, freshList, bodyEl);
+      renderOpenClassesForCourse(classesArea, course, activeIdDot, freshList, bodyEl, true);
     }
+    return { ok: true };
   }
+  setStatusNote("⚠️ Chưa có danh sách lớp mới từ DKHP", "#fbbf24");
+  return { ok: false, reason: "empty_response" };
 }
 
-function startOrUpdateSiSoAutoRefreshTimer(bodyEl, course, activeIdDot) {
+function startOrUpdateSiSoAutoRefreshTimer(bodyEl, course, activeIdDot, resetCountdown = false) {
+  const timerCourseKey = `${activeIdDot}_${course.maMonHoc || course.maHocPhan}`;
   if (_lhpSiSoRefreshIntervalId) {
     clearInterval(_lhpSiSoRefreshIntervalId);
     _lhpSiSoRefreshIntervalId = null;
   }
 
-  _lhpSiSoCountdownSec = 120;
+  if (resetCountdown || _lhpSiSoTimerCourseKey !== timerCourseKey || _lhpSiSoCountdownSec <= 0) {
+    _lhpSiSoCountdownSec = 120;
+  }
+  _lhpSiSoTimerCourseKey = timerCourseKey;
 
   _lhpSiSoRefreshIntervalId = setInterval(() => {
     if (!bodyEl || !document.body.contains(bodyEl)) {
@@ -3125,9 +4317,21 @@ function renderExpandedCourseBody(bodyEl, course, activeIdDot) {
   const cachedClasses = _lhpOpenClassesByCourse[classCacheKey] || null;
 
   const plannedList = _lhpPlannedByDot[activeIdDot] || [];
+  const regRows = _lhpDataByDotCache[activeIdDot]?.rows || [];
+  const currentRegRow = findRegisteredRowForCourse(course, regRows);
+  const currentRegMaLHP = currentRegRow
+    ? String(currentRegRow.MaLopHocPhan || currentRegRow.MaLHP || "").trim()
+    : "";
+  const currentRegNhomTH = currentRegRow
+    ? Number(currentRegRow.MaNhomThucHanh || 0) || 0
+    : 0;
   const existingPlanned = plannedList.find(
     (p) => p.maMonHoc === course.maMonHoc || p.maHocPhan === course.maHocPhan
   );
+  const existingRel = existingPlanned
+    ? classifyPlannedAgainstRegistered(existingPlanned, regRows)
+    : null;
+  const hasActiveSwapOnCourse = existingRel?.mode === "swap_preview";
 
   bodyEl.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:10px; flex-wrap:wrap;">
@@ -3189,22 +4393,28 @@ function renderExpandedCourseBody(bodyEl, course, activeIdDot) {
     btnFetchClasses.addEventListener("click", async () => {
       btnFetchClasses.disabled = true;
       btnFetchClasses.textContent = "⏳ Đang tải từ DKHP...";
-      const raw = await fetchDanhSachLopHocPhan(
-        course.maMonHoc,
-        activeIdDot,
-        course.maHocPhan
-      );
-      if (raw === null) {
-        alert("Chưa đăng nhập DKHP hoặc phiên làm việc đã hết hạn.");
-        btnFetchClasses.disabled = false;
-        btnFetchClasses.textContent = "🔍 Quét Lớp mở DKHP";
-        return;
+      try {
+        const raw = await fetchDanhSachLopHocPhan(
+          course.maMonHoc,
+          activeIdDot,
+          course.maHocPhan
+        );
+        if (raw === null) {
+          alert("Chưa đăng nhập DKHP hoặc phiên làm việc đã hết hạn. Vui lòng giữ 1 tab dkhp.iuh.edu.vn đã đăng nhập.");
+          return;
+        }
+        const list = Array.isArray(raw) ? raw : raw.data || raw.Data || [];
+        _lhpOpenClassesByCourse[classCacheKey] = list;
+        _lhpLastSiSoUpdatedAt[classCacheKey] = new Date().toLocaleTimeString("vi-VN");
+        _lhpSiSoCountdownSec = 120;
+        saveLhpPlannerState();
+        renderExpandedCourseBody(bodyEl, course, activeIdDot);
+      } finally {
+        if (document.body.contains(btnFetchClasses)) {
+          btnFetchClasses.disabled = false;
+          btnFetchClasses.textContent = `🔍 ${cachedClasses ? "Quét lại từ DKHP" : "Quét Lớp mở DKHP"}`;
+        }
       }
-      const list = Array.isArray(raw) ? raw : raw.data || raw.Data || [];
-      _lhpOpenClassesByCourse[classCacheKey] = list;
-      _lhpLastSiSoUpdatedAt[classCacheKey] = new Date().toLocaleTimeString("vi-VN");
-      saveLhpPlannerState();
-      renderExpandedCourseBody(bodyEl, course, activeIdDot);
     });
   }
 
@@ -3283,7 +4493,7 @@ function renderExpandedCourseBody(bodyEl, course, activeIdDot) {
   }
 }
 
-function renderOpenClassesForCourse(container, course, activeIdDot, classes, bodyEl = null) {
+function renderOpenClassesForCourse(container, course, activeIdDot, classes, bodyEl = null, resetCountdown = false) {
   if (!container) return;
   const codeKey = course.maMonHoc || course.maHocPhan;
   const classCacheKey = `${activeIdDot}_${codeKey}`;
@@ -3308,9 +4518,21 @@ function renderOpenClassesForCourse(container, course, activeIdDot, classes, bod
   }
 
   const plannedList = _lhpPlannedByDot[activeIdDot] || [];
+  const regRows = _lhpDataByDotCache[activeIdDot]?.rows || [];
+  const currentRegRow = findRegisteredRowForCourse(course, regRows);
+  const currentRegMaLHP = currentRegRow
+    ? String(currentRegRow.MaLopHocPhan || currentRegRow.MaLHP || "").trim()
+    : "";
+  const currentRegNhomTH = currentRegRow
+    ? Number(currentRegRow.MaNhomThucHanh || 0) || 0
+    : 0;
   const existingPlanned = plannedList.find(
     (p) => p.maMonHoc === course.maMonHoc || p.maHocPhan === course.maHocPhan
   );
+  const existingRel = existingPlanned
+    ? classifyPlannedAgainstRegistered(existingPlanned, regRows)
+    : null;
+  const hasActiveSwapOnCourse = existingRel?.mode === "swap_preview";
 
   const lastUpdated = _lhpLastSiSoUpdatedAt[classCacheKey] || new Date().toLocaleTimeString("vi-VN");
   const mm = String(Math.floor(_lhpSiSoCountdownSec / 60)).padStart(2, "0");
@@ -3331,9 +4553,9 @@ function renderOpenClassesForCourse(container, course, activeIdDot, classes, bod
       margin-bottom:8px;
       font-size:11px;
     ">
-      <div style="display:flex; align-items:center; gap:6px; color:var(--text-muted);">
+      <div style="display:flex; align-items:center; gap:6px; color:var(--text-muted); flex-wrap:wrap;">
         <span>👥 <b>${classes.length} lớp</b></span>
-        <span>&bull; Cập nhật: <b style="color:var(--text-main);">${escapeHtml(lastUpdated)}</b></span>
+        <span>&bull; Cập nhật: <b class="lhp-siso-status-note" style="color:var(--text-main);">${escapeHtml(lastUpdated)}</b></span>
       </div>
       <div style="display:flex; align-items:center; gap:8px;">
         <label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer; color:#60a5fa; font-weight:600;" title="Tự động quét lại sĩ số lớp mỗi 2 phút (120 giây)">
@@ -3360,12 +4582,19 @@ function renderOpenClassesForCourse(container, course, activeIdDot, classes, bod
     btnManualRefresh.addEventListener("click", async () => {
       btnManualRefresh.disabled = true;
       btnManualRefresh.textContent = "⏳...";
-      await refreshCourseSiSo(course, activeIdDot, bodyEl || container.parentElement);
+      try {
+        await refreshCourseSiSo(course, activeIdDot, bodyEl || container.parentElement);
+      } finally {
+        if (document.body.contains(btnManualRefresh)) {
+          btnManualRefresh.disabled = false;
+          btnManualRefresh.textContent = "🔄 Sĩ số";
+        }
+      }
     });
   }
 
   if (bodyEl) {
-    startOrUpdateSiSoAutoRefreshTimer(bodyEl, course, activeIdDot);
+    startOrUpdateSiSoAutoRefreshTimer(bodyEl, course, activeIdDot, resetCountdown);
   }
 
   const listWrap = container.querySelector(".lhp-classes-items-wrap");
@@ -3400,6 +4629,7 @@ function renderOpenClassesForCourse(container, course, activeIdDot, classes, bod
     }
 
     const isSelected = existingPlanned && existingPlanned.maLHP === maLHP;
+    const isRegThisClass = Boolean(currentRegRow && currentRegMaLHP === maLHP);
     const rawDetail = idEncrypted ? _lhpClassDetailCache[idEncrypted] : null;
 
     // Tìm danh sách các Tổ Thực Hành (NhomThucHanh > 0) nếu đã tải chi tiết lịch
@@ -3414,16 +4644,37 @@ function renderOpenClassesForCourse(container, course, activeIdDot, classes, bod
 
     let selectedNhomTH = isSelected
       ? existingPlanned.nhomTH
+      : isRegThisClass && currentRegNhomTH > 0
+      ? currentRegNhomTH
       : thGroups.length > 0
       ? thGroups[0]
       : 0;
 
     const itemEl = document.createElement("div");
-    itemEl.className = `lhp-class-option ${isSelected ? "selected" : ""}`;
 
     const buildClassContent = () => {
+      const isExactRegMatch =
+        isRegThisClass &&
+        (thGroups.length === 0 || Number(selectedNhomTH || 0) === currentRegNhomTH);
+      const isSelectedExactGroup =
+        Boolean(isSelected) &&
+        (thGroups.length === 0 ||
+          Number(existingPlanned?.nhomTH || 0) === Number(selectedNhomTH || 0));
+
+      itemEl.className = [
+        "lhp-class-option",
+        isRegThisClass ? "is-registered-current" : "",
+        isSelected && !isExactRegMatch
+          ? currentRegRow
+            ? "is-swap-selected"
+            : "selected"
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+
       const parsedBlocks = Array.isArray(rawDetail)
-        ? parseRawScheduleList(rawDetail, course.tenMonHoc, "#10B981", selectedNhomTH, {
+        ? parseRawScheduleList(rawDetail, course.tenMonHoc, "#38BDF8", selectedNhomTH, {
             maMonHoc: course.maMonHoc,
             maHocPhan: course.maHocPhan,
             maLHP,
@@ -3449,12 +4700,45 @@ function renderOpenClassesForCourse(container, course, activeIdDot, classes, bod
         `;
       });
 
+      let pinBtnLabel = "📌 Ghim lớp này";
+      let pinBtnStyle = "";
+      let pinBtnDisabledAttr = "";
+      if (isExactRegMatch) {
+        if (hasActiveSwapOnCourse) {
+          pinBtnLabel = "↩ Giữ lớp đang học";
+          pinBtnStyle = "background:rgba(59,130,246,0.2);color:#93c5fd;border-color:rgba(96,165,250,0.45);";
+        } else {
+          pinBtnLabel = "✓ Lớp đang học";
+          pinBtnStyle = "background:rgba(59,130,246,0.14);color:#93c5fd;border-color:rgba(96,165,250,0.3);";
+          pinBtnDisabledAttr = "disabled";
+        }
+      } else if (currentRegRow) {
+        if (isSelectedExactGroup) {
+          pinBtnLabel = "⇄ Đang ướm đổi (Cập nhật)";
+          pinBtnStyle = "background:rgba(14,165,233,0.24);color:#7dd3fc;border-color:rgba(56,189,248,0.65);";
+        } else if (isRegThisClass && selectedNhomTH) {
+          pinBtnLabel = `⇄ Ướm đổi sang Tổ ${selectedNhomTH}`;
+          pinBtnStyle = "background:rgba(14,165,233,0.16);color:#38bdf8;border-color:rgba(56,189,248,0.5);";
+        } else {
+          pinBtnLabel = "⇄ Ghim ướm đổi";
+          pinBtnStyle = "background:rgba(14,165,233,0.16);color:#38bdf8;border-color:rgba(56,189,248,0.5);";
+        }
+      } else if (isSelectedExactGroup) {
+        pinBtnLabel = "✅ Đang ghim (Cập nhật)";
+        pinBtnStyle = "background:rgba(16,185,129,0.25);color:#34d399;";
+      }
+
+      const regClassBadgeHtml = isRegThisClass
+        ? `<span style="background:rgba(59,130,246,0.22);color:#93c5fd;border:1px solid rgba(96,165,250,0.45);padding:1px 6px;border-radius:99px;font-size:10px;font-weight:700;margin-left:5px;white-space:nowrap;">Đang ĐK${currentRegNhomTH ? ` · Tổ ${currentRegNhomTH}` : ""}</span>`
+        : "";
+
       itemEl.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
-          <div style="font-size:12px; font-weight:700; color:var(--text-main);">
+          <div style="font-size:12px; font-weight:700; color:var(--text-main); display:flex; align-items:center; flex-wrap:wrap; gap:2px;">
             <span style="color:var(--text-muted); font-size:11px;">#${clsIdx + 1}</span>
             <span style="font-family:monospace; color:#60a5fa; margin-left:3px;">${escapeHtml(maLHP)}</span>
-            ${lopDK ? ` &mdash; <span style="color:#f8fafc;">${escapeHtml(lopDK)}</span>` : ""}
+            ${lopDK ? `<span style="color:var(--text-muted);margin:0 3px;">&mdash;</span><span style="color:#f8fafc;">${escapeHtml(lopDK)}</span>` : ""}
+            ${regClassBadgeHtml}
           </div>
           <div style="display:flex; align-items:center; gap:5px;">
             <span style="background:${capBg}; color:${capColor}; border:1px solid ${capColor}55; padding:2px 7px; border-radius:99px; font-size:11px; font-weight:700;">
@@ -3482,17 +4766,17 @@ function renderOpenClassesForCourse(container, course, activeIdDot, classes, bod
                         ${thGroups
                           .map(
                             (g) =>
-                              `<button type="button" class="lhp-th-pill ${Number(selectedNhomTH) === g ? "active" : ""}" data-th="${g}">Tổ ${g}</button>`
+                              `<button type="button" class="lhp-th-pill ${Number(selectedNhomTH) === g ? "active" : ""}" data-th="${g}">Tổ ${g}${isRegThisClass && currentRegNhomTH === g ? " (ĐK)" : ""}</button>`
                           )
                           .join("")}
                       </div>
-                      <button type="button" class="lhp-mini-btn btn-pin-this-class" style="${isSelected ? "background:rgba(16,185,129,0.25);color:#34d399;" : ""}">
-                        ${isSelected ? "✅ Đang ghim (Cập nhật)" : "📌 Ghim lớp này"}
+                      <button type="button" class="lhp-mini-btn btn-pin-this-class" ${pinBtnDisabledAttr} style="${pinBtnStyle}">
+                        ${pinBtnLabel}
                       </button>
                     </div>`
                   : `<div style="display:flex; justify-content:flex-end; margin-top:8px;">
-                      <button type="button" class="lhp-mini-btn btn-pin-this-class" style="${isSelected ? "background:rgba(16,185,129,0.25);color:#34d399;" : ""}">
-                        ${isSelected ? "✅ Đang ghim (Cập nhật)" : "📌 Ghim lớp này"}
+                      <button type="button" class="lhp-mini-btn btn-pin-this-class" ${pinBtnDisabledAttr} style="${pinBtnStyle}">
+                        ${pinBtnLabel}
                       </button>
                     </div>`
               }
@@ -3512,16 +4796,20 @@ function renderOpenClassesForCourse(container, course, activeIdDot, classes, bod
         btnDetail.addEventListener("click", async () => {
           btnDetail.disabled = true;
           btnDetail.textContent = "⏳ Đang tải lịch...";
-          const detailData = await fetchChiTietLopHocPhan(idEncrypted, -1);
-          if (detailData) {
-            const list =
-              detailData.ListLichHoc || (Array.isArray(detailData) ? detailData : []);
-            _lhpClassDetailCache[idEncrypted] = list;
-            saveLhpPlannerState();
-            renderOpenClassesForCourse(container, course, activeIdDot, classes, bodyEl);
-          } else {
-            btnDetail.disabled = false;
-            btnDetail.textContent = "📅 Xem GV, Giờ học & Tổ TH";
+          try {
+            const detailData = await fetchChiTietLopHocPhan(idEncrypted, -1);
+            if (detailData && !detailData.serverBusy) {
+              const list =
+                detailData.ListLichHoc || (Array.isArray(detailData) ? detailData : []);
+              _lhpClassDetailCache[idEncrypted] = list;
+              saveLhpPlannerState();
+              renderOpenClassesForCourse(container, course, activeIdDot, classes, bodyEl, false);
+            }
+          } finally {
+            if (document.body.contains(btnDetail)) {
+              btnDetail.disabled = false;
+              btnDetail.textContent = "📅 Xem GV, Giờ học & Tổ TH";
+            }
           }
         });
       }
@@ -3535,7 +4823,7 @@ function renderOpenClassesForCourse(container, course, activeIdDot, classes, bod
       });
 
       // Hover Ghost Preview
-      if (parsedBlocks.length > 0) {
+      if (parsedBlocks.length > 0 && !isExactRegMatch) {
         itemEl.onmouseenter = () => {
           _lhpGhostSchedules = parsedBlocks;
           const bundled = _lhpDataByDotCache[activeIdDot] || { rows: [], schedules: [] };
@@ -3546,13 +4834,20 @@ function renderOpenClassesForCourse(container, course, activeIdDot, classes, bod
           const bundled = _lhpDataByDotCache[activeIdDot] || { rows: [], schedules: [] };
           renderLopHocPhanDaDangKy(bundled, activeIdDot);
         };
+      } else {
+        itemEl.onmouseenter = null;
+        itemEl.onmouseleave = null;
       }
 
-      // Nút Ghim lớp
+      // Nút Ghim lớp / Ướm đổi / Khôi phục lớp đang học
       const btnPinClass = itemEl.querySelector(".btn-pin-this-class");
       if (btnPinClass) {
         btnPinClass.addEventListener("click", () => {
           _lhpGhostSchedules = [];
+          if (isExactRegMatch && existingPlanned) {
+            removePlannedItemById(activeIdDot, existingPlanned.id);
+            return;
+          }
           pinOrUpdatePlannedCourse(activeIdDot, course, {
             maLHP,
             idEncrypted,
@@ -3839,10 +5134,16 @@ async function loadLhpTab(forceRefresh = false, targetIdDot = null) {
     _lhpDotsCache = getDanhSachDotDangKy();
   }
 
-  // Đọc toàn bộ state từ chrome.storage.local (bao gồm cả CTK để phục vụ cột trái + tính LT/TH)
+  // 1. Đồng bộ định danh TKSV đang đăng nhập trên DKHP & thực thi cô lập kho dữ liệu theo MSSV
+  await queryActiveProfileFromOpenDkhpTab(false);
+
+  // 2. Đọc toàn bộ state từ chrome.storage.local
   const stored = await new Promise((resolve) =>
     chrome.storage.local.get(
       [
+        "iuh_lhp_owner_mssv",
+        "iuh_ctk_owner_mssv",
+        "iuh_dkhp_active_profile",
         "iuh_lhp_selected_dot",
         "iuh_lhp_data_by_dot",
         "iuh_lhp_planned_by_dot",
@@ -3857,28 +5158,53 @@ async function loadLhpTab(forceRefresh = false, targetIdDot = null) {
     )
   );
 
-  if (stored.iuh_ctk_data && !_ctkCache) {
+  const storedOwner = String(stored.iuh_lhp_owner_mssv || "").trim();
+  const storedCtkOwner = String(stored.iuh_ctk_owner_mssv || "").trim();
+  const ownerSwitched = Boolean(storedOwner && storedOwner !== _activeOwnerMssv);
+
+  if (stored.iuh_dkhp_active_profile?.mssv) {
+    _activeDkhpProfile = stored.iuh_dkhp_active_profile;
+    updateActiveAccountBadgeUI(_activeDkhpProfile);
+  }
+
+  if (ownerSwitched) {
+    resetInMemoryWorkspaceForOwner(storedOwner, null);
+  } else if (storedOwner && !_activeOwnerMssv) {
+    _activeOwnerMssv = storedOwner;
+  }
+
+  const ctkMatchesOwner =
+    !_activeOwnerMssv || !storedCtkOwner || storedCtkOwner === _activeOwnerMssv;
+  if (stored.iuh_ctk_data && !_ctkCache && ctkMatchesOwner) {
     _ctkCache = stored.iuh_ctk_data;
+    _ctkOwnerMssv = storedCtkOwner || _activeOwnerMssv || "";
     buildCtkIndex(_ctkCache);
   }
+
+  // Nạp trực tiếp từ storage theo chủ sở hữu hiện tại (KHÔNG gộp đè RAM cũ lên storage mới)
   if (stored.iuh_lhp_data_by_dot) {
-    _lhpDataByDotCache = { ...stored.iuh_lhp_data_by_dot, ..._lhpDataByDotCache };
+    _lhpDataByDotCache = ownerSwitched
+      ? { ...stored.iuh_lhp_data_by_dot }
+      : { ...stored.iuh_lhp_data_by_dot, ..._lhpDataByDotCache };
   }
-  if (stored.iuh_lhp_planned_by_dot) {
-    _lhpPlannedByDot = { ...stored.iuh_lhp_planned_by_dot, ..._lhpPlannedByDot };
+  if (stored.iuh_lhp_planned_by_dot !== undefined) {
+    _lhpPlannedByDot = stored.iuh_lhp_planned_by_dot || {};
   }
   if (stored.iuh_lhp_custom_rates_by_dot) {
-    _lhpCustomRatesByDot = { ...stored.iuh_lhp_custom_rates_by_dot, ..._lhpCustomRatesByDot };
+    _lhpCustomRatesByDot = ownerSwitched
+      ? { ...stored.iuh_lhp_custom_rates_by_dot }
+      : { ...stored.iuh_lhp_custom_rates_by_dot, ..._lhpCustomRatesByDot };
   }
   if (stored.iuh_lhp_lt_th_overrides) {
-    _lhpLtThSplitOverrides = { ...stored.iuh_lhp_lt_th_overrides, ..._lhpLtThSplitOverrides };
+    _lhpLtThSplitOverrides = ownerSwitched
+      ? { ...stored.iuh_lhp_lt_th_overrides }
+      : { ...stored.iuh_lhp_lt_th_overrides, ..._lhpLtThSplitOverrides };
   }
-  if (stored.iuh_lhp_open_courses_by_dot) {
+  if (stored.iuh_lhp_open_courses_by_dot && !ownerSwitched) {
     _lhpOpenCoursesByDot = { ...stored.iuh_lhp_open_courses_by_dot, ..._lhpOpenCoursesByDot };
   }
-  if (stored.iuh_lhp_open_classes_by_course) {
+  if (stored.iuh_lhp_open_classes_by_course && !ownerSwitched) {
     _lhpOpenClassesByCourse = { ...stored.iuh_lhp_open_classes_by_course, ..._lhpOpenClassesByCourse };
-    // Dọn dữ liệu lớp mẫu cũ (tính năng "Xem mẫu 5 lớp" đã bị gỡ)
     Object.keys(_lhpOpenClassesByCourse).forEach((k) => {
       const list = _lhpOpenClassesByCourse[k];
       if (Array.isArray(list) && list.some((c) => c && c._isMock)) delete _lhpOpenClassesByCourse[k];
@@ -3886,6 +5212,10 @@ async function loadLhpTab(forceRefresh = false, targetIdDot = null) {
   }
   if (stored.iuh_lhp_class_detail_cache) {
     _lhpClassDetailCache = { ...stored.iuh_lhp_class_detail_cache, ..._lhpClassDetailCache };
+  }
+
+  if (_ctkCache) {
+    sanitizePlannedCoursesAgainstCtk(_ctkCache, _activeOwnerMssv);
   }
 
   let activeIdDot = targetIdDot;
@@ -3915,10 +5245,15 @@ async function loadLhpTab(forceRefresh = false, targetIdDot = null) {
   const dotObj = _lhpDotsCache.find((d) => String(d.value) === activeIdDot);
   const dotText = dotObj ? dotObj.text : `Đợt ${activeIdDot}`;
 
-  if (!forceRefresh) {
+  const cachedRows = _lhpDataByDotCache[activeIdDot]?.rows;
+  if (!forceRefresh && Array.isArray(cachedRows) && cachedRows.length > 0) {
     showOnly(tableSectionEl);
     refreshLhpPlannerView(activeIdDot);
     return;
+  }
+
+  if (forceRefresh) {
+    console.log(`[DKHP] forceRefresh = true: Đồng bộ lại danh sách LHP đợt ${activeIdDot} (giữ nguyên cache Clipboard)...`);
   }
 
   _isFetchingLhp = true;
@@ -3938,18 +5273,31 @@ async function loadLhpTab(forceRefresh = false, targetIdDot = null) {
         if (loadingTextEl) {
           loadingTextEl.textContent = `⏳ Đang tải lịch học (${idx}/${total}): ${tenMon}...`;
         }
-      }
+      },
+      forceRefresh
     );
 
     if (bundledData === null) {
-      if (_lhpDataByDotCache[activeIdDot] || (_lhpPlannedByDot[activeIdDot]?.length || 0) > 0) {
-        alert("Lỗi xác thực: Vui lòng đăng nhập trang DKHP để tải dữ liệu mới nhất.");
-        showOnly(tableSectionEl);
-        refreshLhpPlannerView(activeIdDot);
-      } else {
-        showOnly(authGateEl);
-      }
+      console.warn(`[DKHP] Không tải được dữ liệu mới từ máy chủ cho đợt ${activeIdDot}. Sử dụng dữ liệu hiện có.`);
+      showOnly(tableSectionEl);
+      refreshLhpPlannerView(activeIdDot);
       return;
+    }
+
+    if (forceRefresh) {
+      const freshDetailStored = await new Promise((resolve) =>
+        chrome.storage.local.get("iuh_lhp_class_detail_cache", resolve)
+      );
+      if (freshDetailStored?.iuh_lhp_class_detail_cache) {
+        _lhpClassDetailCache = {
+          ..._lhpClassDetailCache,
+          ...freshDetailStored.iuh_lhp_class_detail_cache,
+        };
+      }
+    }
+
+    if (bundledData.profile?.mssv) {
+      await reconcileDashboardWorkspaceWithMssv(bundledData.profile);
     }
 
     _lhpDataByDotCache[activeIdDot] = bundledData;
@@ -3957,6 +5305,7 @@ async function loadLhpTab(forceRefresh = false, targetIdDot = null) {
       iuh_lhp_data_by_dot: _lhpDataByDotCache,
       iuh_lhp_data: bundledData.rows,
     });
+    saveLhpPlannerState();
 
     showOnly(tableSectionEl);
     refreshLhpPlannerView(activeIdDot);
@@ -4109,16 +5458,24 @@ function renderLhpAutoRegModalTable(activeIdDot, focusCourseCode = null) {
       siSoBadge = `<span style="color:#60a5fa;font-size:11px;">📅 Đã xếp ${item.schedules.length} ca</span>`;
     }
 
-    const isChecked =
-      !normFocus ||
-      String(item.maMonHoc || "").trim() === normFocus ||
-      String(item.maHocPhan || "").trim() === normFocus ||
-      String(item.maLHP || "").trim() === normFocus;
+    const regRows = _lhpDataByDotCache[activeIdDot]?.rows || [];
+    const rel = classifyPlannedAgainstRegistered(item, regRows);
+    const isAlreadyRegOrSwap = rel.mode !== "planned";
 
-    const st = _autoRegStatusByCourseId[item.id] || {
-      state: "idle",
-      msg: "⏸️ Chờ lệnh",
-    };
+    const isChecked =
+      !isAlreadyRegOrSwap &&
+      (!normFocus ||
+        String(item.maMonHoc || "").trim() === normFocus ||
+        String(item.maHocPhan || "").trim() === normFocus ||
+        String(item.maLHP || "").trim() === normFocus);
+
+    const st =
+      _autoRegStatusByCourseId[item.id] ||
+      (rel.mode === "swap_preview"
+        ? { state: "wait", msg: "⇄ Đang ướm đổi (Không tự hủy)" }
+        : isAlreadyRegOrSwap
+        ? { state: "ok", msg: "✅ Đã có lớp ĐK" }
+        : { state: "idle", msg: "⏸️ Chờ lệnh" });
 
     const tr = document.createElement("tr");
     tr.innerHTML = `
@@ -4246,10 +5603,78 @@ function isClassOpenForRegistration(cls) {
   return toiDa <= 0 || siSo < toiDa;
 }
 
+function addCourseToRegisteredCache(activeIdDot, item, targetMaLHP, curGroup, chosenCls) {
+  const dot = String(activeIdDot);
+  if (!_lhpDataByDotCache[dot]) {
+    _lhpDataByDotCache[dot] = {
+      idDot: dot,
+      rows: [],
+      schedules: [],
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  const regObj = _lhpDataByDotCache[dot];
+  if (!Array.isArray(regObj.rows)) regObj.rows = [];
+  if (!Array.isArray(regObj.schedules)) regObj.schedules = [];
+
+  const existingRowIdx = regObj.rows.findIndex(
+    (r) => (r.MaLopHocPhan || r.MaLHP) === targetMaLHP
+  );
+
+  const newRow = {
+    IdLopHocPhanString: item.idEncrypted || chosenCls?.IdLopHocPhanString || "",
+    MaLopHocPhan: targetMaLHP,
+    TenMonHoc: item.tenMonHoc || chosenCls?.TenMonHoc || "(Không tên)",
+    MaMonHoc: item.maMonHoc || "",
+    MaHocPhan: item.maHocPhan || "",
+    MaNhomThucHanh: curGroup || item.nhomTH || 0,
+    SoTinChi: item.soTC || chosenCls?.SoTinChi || 3,
+    LopDuKien: item.lopDuKien || chosenCls?.LopDuKien || "",
+    TrangThaiLopHocPhan: "Đã đăng ký",
+    schedules: item.schedules || [],
+  };
+
+  if (existingRowIdx >= 0) {
+    regObj.rows[existingRowIdx] = { ...regObj.rows[existingRowIdx], ...newRow };
+  } else {
+    regObj.rows.push(newRow);
+  }
+
+  if (Array.isArray(item.schedules) && item.schedules.length > 0) {
+    regObj.schedules = [
+      ...regObj.schedules.filter((s) => s.maLHP !== targetMaLHP),
+      ...item.schedules,
+    ];
+  }
+
+  chrome.storage.local.set({
+    iuh_lhp_data_by_dot: _lhpDataByDotCache,
+    iuh_lhp_data: regObj.rows,
+  });
+
+  refreshLhpPlannerView(dot);
+}
+
 /**
  * Thực thi đăng ký 1 môn học từ Clipboard qua Direct API
  */
 async function executeSingleCourseAutoReg(item, activeIdDot, hinhThuc, autoPickOpenClass) {
+  const existingRegRow = findRegisteredRowForCourse(
+    item,
+    _lhpDataByDotCache[activeIdDot]?.rows || []
+  );
+  if (existingRegRow) {
+    const regCode = existingRegRow.MaLopHocPhan || existingRegRow.MaLHP || "";
+    const msg = `Môn đã có lớp Đang ĐK (${regCode}) — chế độ Ướm đổi không tự động hủy lớp cũ`;
+    _autoRegStatusByCourseId[item.id] = {
+      state: "wait",
+      msg: "⇄ Đang ướm đổi (Không tự hủy)",
+    };
+    updateAutoRegRowBadge(item.id);
+    appendAutoRegLog(`${item.tenMonHoc}: ${msg}`, "warn");
+    return { ok: false, retryable: false, msg };
+  }
+
   _autoRegStatusByCourseId[item.id] = {
     state: "running",
     msg: "⏳ Đang dò lớp...",
@@ -4447,6 +5872,7 @@ async function executeSingleCourseAutoReg(item, activeIdDot, hinhThuc, autoPickO
 
     if (classification.ok) {
       if (curGroup > 0) item.nhomTH = curGroup;
+      addCourseToRegisteredCache(activeIdDot, item, targetMaLHP, curGroup, chosenCls);
       _autoRegStatusByCourseId[item.id] = {
         state: "ok",
         msg: `✅ Thành công (${targetMaLHP}${curGroup > 0 ? ` - T${curGroup}` : ""})`,
@@ -4720,12 +6146,23 @@ function openDkhpPortalWithAutoStart(mode = "api") {
         timestamp: Date.now(),
       },
     },
-    () => {
+    async () => {
+      let targetBase = DKHP_BASE;
+      const openTabs = await findDkhpTabsOrdered();
+      if (openTabs.length > 0 && openTabs[0].url) {
+        try {
+          const u = new URL(openTabs[0].url);
+          targetBase = u.origin;
+        } catch (_) {}
+      } else if (_activeDkhpProfile?.isMock && _activeDkhpProfile?.origin) {
+        targetBase = _activeDkhpProfile.origin;
+      }
+      const targetUrl = `${targetBase}/DangKyHocPhan`;
       appendAutoRegLog(
-        `🌐 Đang mở trang https://dkhp.iuh.edu.vn/DangKyHocPhan (Chế độ: ${mode === "dom" ? "Tự động Click DOM" : "API Siêu tốc trên cổng"})...`,
+        `🌐 Đang mở trang ${targetUrl} (Chế độ: ${mode === "dom" ? "Tự động Click DOM" : "API Siêu tốc trên cổng"})...`,
         "info"
       );
-      window.open("https://dkhp.iuh.edu.vn/DangKyHocPhan", "_blank");
+      window.open(targetUrl, "_blank");
     }
   );
 }
@@ -4745,6 +6182,12 @@ function initLhpAutoRegModalControls() {
 
   modal.addEventListener("click", (e) => {
     if (e.target === modal) {
+      modal.style.display = "none";
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && modal.style.display !== "none" && modal.style.display !== "") {
       modal.style.display = "none";
     }
   });
@@ -4795,5 +6238,166 @@ function initLhpAutoRegModalControls() {
   }
 }
 
+// =============================================================================
+// DASHBOARD SESSION HEARTBEAT MONITOR (GIỮ PHIÊN DKHP & SV.IUH.EDU.VN)
+// =============================================================================
+let _dashHeartbeatTimerId = null;
+
+function updateDashboardHeartbeatBadge(status, labelText) {
+  const badges = [
+    document.getElementById("dkhp-heartbeat-badge"),
+    document.getElementById("ctk-heartbeat-badge"),
+  ].filter(Boolean);
+  badges.forEach((badge) => {
+    badge.textContent = labelText;
+    if (status === "ok") {
+      badge.style.background = "rgba(16, 185, 129, 0.16)";
+      badge.style.color = "#34d399";
+      badge.style.borderColor = "rgba(16, 185, 129, 0.45)";
+    } else if (status === "warn") {
+      badge.style.background = "rgba(245, 158, 11, 0.16)";
+      badge.style.color = "#fbbf24";
+      badge.style.borderColor = "rgba(245, 158, 11, 0.45)";
+    } else {
+      badge.style.background = "rgba(239, 68, 68, 0.16)";
+      badge.style.color = "#f87171";
+      badge.style.borderColor = "rgba(239, 68, 68, 0.45)";
+    }
+  });
+}
+
+async function pingDashboardSessionHeartbeats(force = false) {
+  if (_autoRegIsRunning || _isFetchingLhp || _dkhpBlocked) return;
+
+  const dkhpTabs = await findDkhpTabsOrdered();
+  let dkhpAlive = false;
+  let dkhpExpired = false;
+
+  for (const tab of dkhpTabs) {
+    if (!tab.id) continue;
+    const resp = await new Promise((resolve) => {
+      try {
+        chrome.tabs.sendMessage(
+          tab.id,
+          { action: "dkhpHeartbeatPing", force },
+          (r) => {
+            if (chrome.runtime.lastError || !r) resolve(null);
+            else resolve(r);
+          }
+        );
+      } catch (_) {
+        resolve(null);
+      }
+    });
+    if (resp && resp.ok) {
+      dkhpAlive = true;
+      if (resp.profile?.mssv) {
+        await reconcileDashboardWorkspaceWithMssv(resp.profile);
+      }
+      break;
+    }
+    if (resp && resp.unauthenticated) {
+      dkhpExpired = true;
+    }
+  }
+
+  // Ping thêm các tab sv.iuh.edu.vn đang mở (nếu có)
+  try {
+    const svTabs = await new Promise((resolve) => {
+      chrome.tabs.query({ url: "*://sv.iuh.edu.vn/*" }, (t) => resolve(t || []));
+    });
+    for (const tab of svTabs) {
+      if (!tab.id) continue;
+      chrome.tabs.sendMessage(tab.id, { action: "svHeartbeatPing", force }, () => {
+        const ignore = chrome.runtime.lastError;
+      });
+    }
+  } catch (_) {}
+
+  const timeStr = new Date().toLocaleTimeString("vi-VN", { hour12: false });
+  if (dkhpAlive) {
+    updateDashboardHeartbeatBadge("ok", `💓 DKHP: Sống (${timeStr})`);
+  } else if (dkhpExpired) {
+    updateDashboardHeartbeatBadge("err", "💔 DKHP: Cần đăng nhập lại");
+  } else if (dkhpTabs.length === 0) {
+    updateDashboardHeartbeatBadge("warn", "⚠️ Chưa mở tab DKHP");
+  } else {
+    updateDashboardHeartbeatBadge("warn", "⚠️ Tab DKHP cần F5 lại");
+  }
+}
+
+function initDashboardSessionHeartbeat() {
+  if (_dashHeartbeatTimerId) return;
+
+  const bindBadgeClick = (id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("click", () => {
+        el.textContent = "💓 Đang ping giữ phiên...";
+        pingDashboardSessionHeartbeats(true);
+      });
+    }
+  };
+  bindBadgeClick("dkhp-heartbeat-badge");
+  bindBadgeClick("ctk-heartbeat-badge");
+
+  chrome.storage.local.get(
+    ["iuh_dkhp_last_heartbeat", "iuh_dkhp_active_profile", "iuh_lhp_owner_mssv"],
+    (res) => {
+      const ts = res?.iuh_dkhp_last_heartbeat;
+      if (ts && Date.now() - ts < 5 * 60 * 1000) {
+        const tStr = new Date(ts).toLocaleTimeString("vi-VN", { hour12: false });
+        updateDashboardHeartbeatBadge("ok", `💓 DKHP: Sống (${tStr})`);
+      }
+      if (res?.iuh_lhp_owner_mssv && !_activeOwnerMssv) {
+        _activeOwnerMssv = String(res.iuh_lhp_owner_mssv).trim();
+      }
+      if (res?.iuh_dkhp_active_profile?.mssv) {
+        _activeDkhpProfile = res.iuh_dkhp_active_profile;
+        updateActiveAccountBadgeUI(_activeDkhpProfile);
+      }
+    }
+  );
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    if (changes.iuh_dkhp_last_heartbeat?.newValue) {
+      const tStr = new Date(changes.iuh_dkhp_last_heartbeat.newValue).toLocaleTimeString("vi-VN", { hour12: false });
+      updateDashboardHeartbeatBadge("ok", `💓 DKHP: Sống (${tStr})`);
+    }
+    if (changes.iuh_dkhp_active_profile?.newValue?.mssv) {
+      _activeDkhpProfile = changes.iuh_dkhp_active_profile.newValue;
+      updateActiveAccountBadgeUI(_activeDkhpProfile);
+    }
+    if (changes.iuh_lhp_owner_mssv?.newValue) {
+      const nextOwner = String(changes.iuh_lhp_owner_mssv.newValue).trim();
+      if (nextOwner && nextOwner !== _activeOwnerMssv) {
+        chrome.storage.local.get(["iuh_lhp_profiles_by_mssv"], (st) => {
+          const snap = st?.iuh_lhp_profiles_by_mssv?.[nextOwner] || null;
+          resetInMemoryWorkspaceForOwner(nextOwner, snap);
+          refreshLhpPlannerView(getActiveLhpDot());
+          const ctkSection = document.getElementById("ctk-table-section");
+          const ctkAuthGate = document.getElementById("ctk-auth-gate");
+          if (_ctkCache) {
+            renderChuongTrinhKhung(_ctkCache);
+          } else if (ctkSection && ctkSection.style.display !== "none" && ctkAuthGate) {
+            loadCtkTab(true);
+          }
+        });
+      }
+    }
+  });
+
+  _dashHeartbeatTimerId = setInterval(() => {
+    pingDashboardSessionHeartbeats(false);
+  }, 3 * 60 * 1000);
+  setTimeout(() => pingDashboardSessionHeartbeats(false), 1500);
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initDashboardSessionHeartbeat);
+} else {
+  initDashboardSessionHeartbeat();
+}
 
 
