@@ -102,7 +102,16 @@ chrome.runtime.onStartup.addListener(() => {
 // 1. HỆ THỐNG HẸN GIỜ (ALARM) TỰ ĐỘNG CHẠY NGẦM ĐỊNH KỲ (LỊCH HỌC & HEARTBEAT)
 // ==============================================================================
 function runBackgroundSessionHeartbeat() {
-  chrome.tabs.query({ url: ["*://dkhp.iuh.edu.vn/*", "*://sv.iuh.edu.vn/*"] }, (tabs) => {
+  chrome.tabs.query(
+    {
+      url: [
+        "*://dkhp.iuh.edu.vn/*",
+        "*://sv.iuh.edu.vn/*",
+        "http://localhost:3080/*",
+        "http://127.0.0.1:3080/*",
+      ],
+    },
+    (tabs) => {
     if (!Array.isArray(tabs) || tabs.length === 0) return;
     tabs.forEach((tab) => {
       if (!tab || !tab.id) return;

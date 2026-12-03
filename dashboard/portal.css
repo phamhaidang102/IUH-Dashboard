@@ -562,8 +562,205 @@ tr.modified-row input.edit-input {
     background: rgba(16, 185, 129, 0.08);
 }
 
+.lhp-class-option.is-registered-current {
+    border-color: rgba(96, 165, 250, 0.48);
+    background: rgba(30, 58, 138, 0.16);
+}
+
+.lhp-class-option.is-swap-selected {
+    border-color: rgba(56, 189, 248, 0.72);
+    background: rgba(14, 165, 233, 0.10);
+}
+
 .lhp-class-option.has-conflict {
     border-color: rgba(248, 113, 113, 0.65);
+}
+
+/* Badge tài khoản sinh viên đang kết nối trên DKHP */
+.lhp-account-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 11px;
+    border-radius: 8px;
+    background: rgba(30, 41, 59, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    color: #e2e8f0;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lhp-account-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #38bdf8;
+    flex-shrink: 0;
+}
+
+/* Khối Thời Khóa Biểu Dark Slate tối giản, phân cấp rõ Đã ĐK / Dự kiến / Ướm đổi / Trùng */
+.cal-block {
+    margin: 2px;
+    border-radius: 6px;
+    padding: 5px 7px;
+    overflow: clip;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    position: relative;
+    box-sizing: border-box;
+    color: #f8fafc;
+    box-shadow: 0 2px 6px rgba(2, 6, 23, 0.34);
+    transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+.cal-block--registered {
+    background: linear-gradient(180deg, rgba(30, 58, 138, 0.62), rgba(15, 23, 42, 0.92));
+    border: 1px solid rgba(96, 165, 250, 0.34);
+    border-left: 3px solid #60a5fa;
+    z-index: 10;
+}
+
+.cal-block--superseded {
+    background: rgba(15, 23, 42, 0.80);
+    border: 1px dashed rgba(148, 163, 184, 0.34);
+    border-left: 3px solid #64748b;
+    color: #cbd5e1;
+    opacity: 0.66;
+    z-index: 9;
+}
+
+.cal-block--planned {
+    background: linear-gradient(180deg, rgba(6, 78, 59, 0.56), rgba(15, 23, 42, 0.92));
+    border: 1.5px dashed rgba(52, 211, 153, 0.68);
+    border-left: 3px solid #34d399;
+    z-index: 12;
+}
+
+.cal-block--swap {
+    background: linear-gradient(180deg, rgba(12, 74, 110, 0.64), rgba(15, 23, 42, 0.92));
+    border: 1.5px dashed rgba(56, 189, 248, 0.82);
+    border-left: 3px solid #38bdf8;
+    z-index: 13;
+}
+
+.cal-block--conflict {
+    background: repeating-linear-gradient(-45deg, rgba(153, 27, 27, 0.58) 0 6px, rgba(69, 10, 10, 0.86) 0 12px);
+    border: 1.5px solid #f87171;
+    border-left: 3px solid #ef4444;
+    z-index: 16;
+}
+
+.cal-block--split-left {
+    width: calc(50% - 3px);
+    justify-self: start;
+    margin-right: 1px;
+}
+
+.cal-block--split-right {
+    width: calc(50% - 3px);
+    justify-self: end;
+    margin-left: 1px;
+}
+
+.cal-block-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.cal-block-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 9.5px;
+    font-weight: 700;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    padding: 1px 5px;
+    border-radius: 4px;
+    white-space: nowrap;
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+}
+
+.cal-block--registered .cal-block-tag {
+    background: rgba(96, 165, 250, 0.18);
+    color: #bfdbfe;
+}
+
+.cal-block--superseded .cal-block-tag {
+    background: rgba(148, 163, 184, 0.16);
+    color: #cbd5e1;
+}
+
+.cal-block--planned .cal-block-tag {
+    background: rgba(52, 211, 153, 0.18);
+    color: #a7f3d0;
+}
+
+.cal-block--swap .cal-block-tag {
+    background: rgba(56, 189, 248, 0.22);
+    color: #bae6fd;
+}
+
+.cal-block--conflict .cal-block-tag {
+    background: rgba(248, 113, 113, 0.26);
+    color: #fecaca;
+}
+
+.cal-block-title {
+    font-weight: 700;
+    font-size: 11px;
+    line-height: 1.22;
+    color: #f8fafc;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: clip;
+}
+
+.cal-block--superseded .cal-block-title {
+    color: #cbd5e1;
+}
+
+.cal-block-meta {
+    font-size: 10px;
+    color: #cbd5e1;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+}
+
+.cal-unpin-btn {
+    background: rgba(15, 23, 42, 0.58);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #e2e8f0;
+    border-radius: 4px;
+    font-size: 10px;
+    padding: 1px 4px;
+    cursor: pointer;
+    line-height: 1;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease;
+}
+
+.cal-unpin-btn:hover {
+    background: rgba(239, 68, 68, 0.35);
+    border-color: rgba(248, 113, 113, 0.55);
+    color: #fff;
 }
 
 .lhp-th-pill {

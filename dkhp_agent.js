@@ -29,6 +29,7 @@
 
   // State của Agent trên trang DKHP
   let _agentPlannedByDot = {};
+  let _agentDataByDot = {};
   let _agentSelectedDot = "64";
   let _agentHinhThuc = "1";
   let _agentAutoPickOpenClass = true;
@@ -38,6 +39,8 @@
   let _agentStatusByCourseKey = {}; // { [key]: { state: 'idle'|'running'|'ok'|'wait'|'err', msg: string } }
   let _agentMinimized = false;
   let _agentSniperToggling = false;
+  let _agentActiveProfile = null; // { mssv, hoTen, idSv, updatedAt }
+  let _agentProfileReconcileTail = Promise.resolve();
   const _agentInstanceId = "agent_" + Math.random().toString(36).substring(2, 9);
 
   // ---- Bảo vệ phiên: hàng đợi request, đếm lỗi liên tiếp, khóa sniper dùng chung ----
@@ -1069,6 +1072,26 @@
 
     panel.style.width = "410px";
 
+    const regRowsInDot = _agentDataByDot[_agentSelectedDot]?.rows || [];
+    const isItemAlreadyRegInDot = (item) => {
+      const hp = String(item.maHocPhan || "").trim();
+      const mh = String(item.maMonHoc || "").trim();
+      const lhp = String(item.maLHP || "").trim();
+      const ten = removeVietnameseTones(String(item.tenMonHoc || "").trim());
+      return regRowsInDot.some((r) => {
+        const rLhp = String(r.MaLopHocPhan || r.MaLHP || "").trim();
+        const rPrefix = rLhp.length >= 10 ? rLhp.substring(0, 10) : "";
+        const rMh = rLhp.length >= 10 ? rLhp.substring(4, 10) : "";
+        const rTen = removeVietnameseTones(String(r.TenMonHoc || "").trim());
+        return (
+          (lhp && rLhp && lhp === rLhp) ||
+          (hp && rPrefix && hp === rPrefix) ||
+          (mh && rMh && mh === rMh) ||
+          (ten && rTen && ten === rTen)
+        );
+      });
+    };
+
     const rowsHtml =
       list.length === 0
         ? `<div style="padding:18px; text-align:center; color:#94a3b8;">
@@ -1078,10 +1101,12 @@
         : list
             .map((item) => {
               const key = getCourseKey(item);
-              const st = _agentStatusByCourseKey[key] || {
-                state: "idle",
-                msg: "⏸️ Chờ lệnh",
-              };
+              const alreadyReg = isItemAlreadyRegInDot(item);
+              const st =
+                _agentStatusByCourseKey[key] ||
+                (alreadyReg
+                  ? { state: "wait", msg: "⇄ Ướm đổi (Đã ĐK)" }
+                  : { state: "idle", msg: "⏸️ Chờ lệnh" });
               const isRealLhp =
                 item.maLHP &&
                 item.maLHP !== item.maMonHoc &&
@@ -1089,7 +1114,7 @@
               return `
                 <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px; border-bottom:1px solid rgba(255,255,255,0.06); background:rgba(30,41,59,0.5);">
                   <label style="display:flex; align-items:flex-start; gap:7px; cursor:pointer; flex:1; min-width:0; margin:0; font-weight:normal;">
-                    <input type="checkbox" class="iuh-agent-item-chk" data-key="${escapeHtml(key)}" checked style="margin-top:3px; accent-color:#3b82f6;" />
+                    <input type="checkbox" class="iuh-agent-item-chk" data-key="${escapeHtml(key)}" ${alreadyReg ? "" : "checked"} style="margin-top:3px; accent-color:#3b82f6;" />
                     <div style="min-width:0;">
                       <div style="font-weight:700; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(item.tenMonHoc)}">
                         ${escapeHtml(item.tenMonHoc)}
@@ -1110,13 +1135,19 @@
 
     panel.innerHTML = `
       <div style="background:linear-gradient(135deg, #1e293b, #0f172a); padding:11px 14px; border-bottom:1px solid #334155; display:flex; justify-content:space-between; align-items:center;">
-        <div style="display:flex; align-items:center; gap:7px;">
-          <span style="font-size:16px;">🚀</span>
-          <div>
-            <div style="font-weight:800; font-size:13px; color:#f8fafc;">IUH Auto-ĐKHP Assistant</div>
-            <div style="font-size:10.5px; color:#38bdf8;">Đồng bộ trực tiếp với Clipboard (${list.length} môn)</div>
+          <div style="display:flex; align-items:center; gap:7px; min-width:0;">
+            <span style="font-size:16px;">🚀</span>
+            <div style="min-width:0;">
+              <div style="font-weight:800; font-size:13px; color:#f8fafc;">IUH Auto-ĐKHP Assistant</div>
+              <div style="font-size:10.5px; color:#38bdf8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                ${
+                  _agentActiveProfile?.mssv
+                    ? `👤 ${escapeHtml(_agentActiveProfile.mssv)}${_agentActiveProfile.hoTen ? ` · ${escapeHtml(_agentActiveProfile.hoTen)}` : ""} (${list.length} môn)`
+                    : `Đồng bộ trực tiếp với Clipboard (${list.length} môn)`
+                }
+              </div>
+            </div>
           </div>
-        </div>
         <button id="iuh-agent-min-btn" type="button" style="background:transparent; border:1px solid #475569; color:#cbd5e1; border-radius:6px; padding:2px 8px; font-size:11px; cursor:pointer;">Thu gọn ▼</button>
       </div>
 
@@ -1445,6 +1476,7 @@
   }
 
   async function agentSyncFullLhp(idDot, forceRefresh = false) {
+    const activeProfile = await ensureAgentStudentProfile(false);
     const domDot = getSelectedDotFromDom();
     const targetDot = Number(idDot || domDot || _agentSelectedDot || 65);
     const dotKey = String(targetDot);
@@ -1486,9 +1518,21 @@
           iuh_lhp_data_by_dot: cachedByDot,
           iuh_lhp_data: [],
         });
-        return { rows: [], schedules: [], emptyConfirmed: true, fetchedAt: Date.now() };
+        return {
+          rows: [],
+          schedules: [],
+          emptyConfirmed: true,
+          profile: activeProfile,
+          fetchedAt: Date.now(),
+        };
       }
-      return { rows: [], schedules: [], syncFailed: true, fetchedAt: Date.now() };
+      return {
+        rows: [],
+        schedules: [],
+        syncFailed: true,
+        profile: activeProfile,
+        fetchedAt: Date.now(),
+      };
     }
 
     const storageData = await new Promise((r) =>
@@ -1578,24 +1622,420 @@
     return {
       rows,
       schedules: allSchedules,
+      profile: activeProfile,
       fetchedAt: Date.now(),
     };
   }
 
-  async function initDkhpAgent() {
-    // Trích xuất thụ động _iDSV từ inline script trên trang /DangKyHocPhan (nếu có) để lưu vào storage
-    try {
-      const scripts = document.querySelectorAll("script:not([src])");
+  function extractStudentIdentityFromDoc(doc, rawHtml = "") {
+    if (!doc) return { mssv: "", hoTen: "", idSv: "" };
+    if (
+      doc.getElementById("frmLogin") ||
+      doc.getElementById("UserName")
+    ) {
+      return { mssv: "", hoTen: "", idSv: "" };
+    }
+
+    let mssv = "";
+    let hoTen = "";
+    let idSv = "";
+
+    const bcBold = doc.querySelector("#showw-hid li.active b");
+    if (bcBold && /^\d{7,10}$/.test(bcBold.textContent.trim())) {
+      mssv = bcBold.textContent.trim();
+    }
+
+    if (!mssv) {
+      const infoRows = doc.querySelectorAll("#sec_thongtin .info p, .info-account p");
+      for (const p of infoRows) {
+        const txt = (p.textContent || "").trim();
+        if (/MSSV|Mã\s*sinh\s*viên/i.test(txt)) {
+          const valSpan = p.querySelector(".info-account-span");
+          const cand = valSpan ? valSpan.textContent.trim() : "";
+          if (/^\d{7,10}$/.test(cand)) {
+            mssv = cand;
+            break;
+          }
+          const m = txt.match(/\b(\d{7,10})\b/);
+          if (m) {
+            mssv = m[1];
+            break;
+          }
+        }
+      }
+    }
+
+    if (!mssv) {
+      const secTxt = doc.getElementById("sec_thongtin")?.textContent || rawHtml || "";
+      const m = secTxt.match(/MSSV\s*:\s*(\d{7,10})/i);
+      if (m) mssv = m[1].trim();
+    }
+
+    const nameEl = doc.querySelector("#showw .info h3 b, #sec_thongtin .info h3");
+    if (nameEl && nameEl.textContent.trim()) {
+      hoTen = nameEl.textContent.trim().replace(/\s+/g, " ");
+    } else {
+      const shortNameEl = doc.querySelector("#showw-hid a");
+      if (shortNameEl && shortNameEl.textContent.trim()) {
+        hoTen = shortNameEl.textContent.trim();
+      }
+    }
+
+    if (rawHtml) {
+      const mId = rawHtml.match(/var\s+_iDSV\s*=\s*['"](\d+)['"]/);
+      if (mId && mId[1]) idSv = mId[1].trim();
+    }
+    if (!idSv) {
+      const scripts = doc.querySelectorAll("script:not([src])");
       for (const sc of scripts) {
-        const m = (sc.textContent || "").match(/var\s+_iDSV\s*=\s*['"](\d+)['"]/);
-        if (m && m[1]) {
-          chrome.storage.local.set({ iuh_dkhp_idsv: m[1].trim() });
+        const mId = (sc.textContent || "").match(/var\s+_iDSV\s*=\s*['"](\d+)['"]/);
+        if (mId && mId[1]) {
+          idSv = mId[1].trim();
           break;
         }
       }
-    } catch (_) {}
+    }
 
-    // Tự động cào bảng lớp đã đăng ký khi mở trang dkhp.iuh.edu.vn
+    return { mssv, hoTen, idSv };
+  }
+
+  function hasNonEmptyPlannerData(localObj) {
+    const planned = localObj?.iuh_lhp_planned_by_dot || {};
+    const hasPlanned = Object.keys(planned).some(
+      (k) => Array.isArray(planned[k]) && planned[k].length > 0
+    );
+    const hasDataByDot = Object.keys(localObj?.iuh_lhp_data_by_dot || {}).length > 0;
+    return hasPlanned || hasDataByDot || Boolean(localObj?.iuh_ctk_data);
+  }
+
+  function reconcileAgentWorkspaceWithMssv(detected) {
+    const run = async () => {
+      if (!detected || !detected.mssv) return _agentActiveProfile;
+      const newMssv = String(detected.mssv).trim();
+      if (!/^\d{7,10}$/.test(newMssv)) return _agentActiveProfile;
+
+      const [local, sync] = await Promise.all([
+        new Promise((r) =>
+          chrome.storage.local.get(
+            [
+              "iuh_lhp_owner_mssv",
+              "iuh_ctk_owner_mssv",
+              "iuh_lhp_profiles_by_mssv",
+              "iuh_lhp_planned_by_dot",
+              "iuh_lhp_data_by_dot",
+              "iuh_lhp_data",
+              "iuh_ctk_data",
+              "iuh_lhp_custom_rates_by_dot",
+              "iuh_lhp_lt_th_overrides",
+              "iuh_dkhp_active_profile",
+              "iuh_dkhp_idsv",
+            ],
+            r
+          )
+        ),
+        new Promise((r) => chrome.storage.sync.get(["iuhUser"], r)),
+      ]);
+
+      const prevOwner = String(local?.iuh_lhp_owner_mssv || "").trim();
+      const syncUser = String(sync?.iuhUser || "").trim();
+      const profiles = { ...(local?.iuh_lhp_profiles_by_mssv || {}) };
+      const existingSnap = profiles[newMssv] || null;
+
+      // 1. Chuyển từ TKSV cũ sang TKSV mới -> Cất dữ liệu TKSV cũ & nạp dữ liệu sạch của TKSV mới
+      if (prevOwner && prevOwner !== newMssv) {
+        stopAgentSniperMode();
+        _agentStatusByCourseKey = {};
+
+        const prevSnap = profiles[prevOwner] || {};
+        const prevProfileMeta =
+          local?.iuh_dkhp_active_profile?.mssv === prevOwner
+            ? local.iuh_dkhp_active_profile
+            : null;
+        profiles[prevOwner] = {
+          ...prevSnap,
+          mssv: prevOwner,
+          hoTen: prevProfileMeta?.hoTen || prevSnap.hoTen || "",
+          idSv: prevProfileMeta?.idSv || prevSnap.idSv || "",
+          plannedByDot: local?.iuh_lhp_planned_by_dot || {},
+          dataByDot: local?.iuh_lhp_data_by_dot || {},
+          ctkData:
+            local?.iuh_ctk_owner_mssv === prevOwner
+              ? local?.iuh_ctk_data || null
+              : prevSnap.ctkData || null,
+          customRatesByDot: local?.iuh_lhp_custom_rates_by_dot || {},
+          ltThOverrides: local?.iuh_lhp_lt_th_overrides || {},
+          updatedAt: Date.now(),
+        };
+
+        const resolvedIdSv = String(detected.idSv || existingSnap?.idSv || "").trim();
+        const resolvedHoTen = String(detected.hoTen || existingSnap?.hoTen || "").trim();
+        const nextPlanned = existingSnap?.plannedByDot || {};
+        const nextDataByDot = existingSnap?.dataByDot || {};
+        const nextCtk = existingSnap?.ctkData || null;
+        const nextRates = existingSnap?.customRatesByDot || {};
+        const nextOverrides = existingSnap?.ltThOverrides || {};
+
+        const nextProfile = {
+          mssv: newMssv,
+          hoTen: resolvedHoTen,
+          idSv: resolvedIdSv,
+          isMock: window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1",
+          origin: window.location.origin,
+          updatedAt: Date.now(),
+        };
+
+        profiles[newMssv] = {
+          ...(existingSnap || {}),
+          ...nextProfile,
+          plannedByDot: nextPlanned,
+          dataByDot: nextDataByDot,
+          ctkData: nextCtk,
+          customRatesByDot: nextRates,
+          ltThOverrides: nextOverrides,
+        };
+
+        await new Promise((r) =>
+          chrome.storage.local.set(
+            {
+              iuh_lhp_owner_mssv: newMssv,
+              iuh_ctk_owner_mssv: nextCtk ? newMssv : "",
+              iuh_lhp_profiles_by_mssv: profiles,
+              iuh_lhp_planned_by_dot: nextPlanned,
+              iuh_lhp_data_by_dot: nextDataByDot,
+              iuh_lhp_data: [],
+              iuh_ctk_data: nextCtk,
+              iuh_lhp_custom_rates_by_dot: nextRates,
+              iuh_lhp_lt_th_overrides: nextOverrides,
+              iuh_lhp_open_courses_by_dot: {},
+              iuh_lhp_open_classes_by_course: {},
+              iuh_dkhp_idsv: resolvedIdSv,
+              iuh_dkhp_active_profile: nextProfile,
+            },
+            r
+          )
+        );
+
+        _agentPlannedByDot = nextPlanned;
+        _agentActiveProfile = nextProfile;
+        renderAgentPanel();
+        return nextProfile;
+      }
+
+      // 2. Dữ liệu chưa gắn nhãn ownerMssv (vừa nâng cấp hoặc clip offline trước khi mở DKHP)
+      if (!prevOwner) {
+        if (hasNonEmptyPlannerData(local)) {
+          if (syncUser && /^\d{7,10}$/.test(syncUser) && syncUser === newMssv) {
+            const resolvedIdSv = String(
+              detected.idSv || local?.iuh_dkhp_idsv || existingSnap?.idSv || ""
+            ).trim();
+            const resolvedHoTen = String(detected.hoTen || existingSnap?.hoTen || "").trim();
+            const nextProfile = {
+              mssv: newMssv,
+              hoTen: resolvedHoTen,
+              idSv: resolvedIdSv,
+              updatedAt: Date.now(),
+            };
+            profiles[newMssv] = {
+              ...(existingSnap || {}),
+              ...nextProfile,
+              plannedByDot: local?.iuh_lhp_planned_by_dot || {},
+              dataByDot: local?.iuh_lhp_data_by_dot || {},
+              ctkData: local?.iuh_ctk_data || null,
+              customRatesByDot: local?.iuh_lhp_custom_rates_by_dot || {},
+              ltThOverrides: local?.iuh_lhp_lt_th_overrides || {},
+            };
+            await new Promise((r) =>
+              chrome.storage.local.set(
+                {
+                  iuh_lhp_owner_mssv: newMssv,
+                  iuh_ctk_owner_mssv: local?.iuh_ctk_data ? newMssv : "",
+                  iuh_lhp_profiles_by_mssv: profiles,
+                  iuh_dkhp_idsv: resolvedIdSv,
+                  iuh_dkhp_active_profile: nextProfile,
+                },
+                r
+              )
+            );
+            _agentActiveProfile = nextProfile;
+            renderAgentPanel();
+            return nextProfile;
+          }
+
+          // Cất dữ liệu chưa rõ chủ vào ngăn riêng (iuhUser hoặc __unassigned__), mở bảng trắng cho newMssv
+          const archiveKey =
+            syncUser && /^\d{7,10}$/.test(syncUser) ? syncUser : "__unassigned__";
+          profiles[archiveKey] = {
+            ...(profiles[archiveKey] || {}),
+            mssv: archiveKey,
+            plannedByDot: local?.iuh_lhp_planned_by_dot || {},
+            dataByDot: local?.iuh_lhp_data_by_dot || {},
+            ctkData: local?.iuh_ctk_data || null,
+            customRatesByDot: local?.iuh_lhp_custom_rates_by_dot || {},
+            ltThOverrides: local?.iuh_lhp_lt_th_overrides || {},
+            updatedAt: Date.now(),
+          };
+        }
+
+        const resolvedIdSv = String(detected.idSv || existingSnap?.idSv || "").trim();
+        const resolvedHoTen = String(detected.hoTen || existingSnap?.hoTen || "").trim();
+        const nextPlanned = existingSnap?.plannedByDot || {};
+        const nextDataByDot = existingSnap?.dataByDot || {};
+        const nextCtk = existingSnap?.ctkData || null;
+        const nextRates = existingSnap?.customRatesByDot || {};
+        const nextOverrides = existingSnap?.ltThOverrides || {};
+        const nextProfile = {
+          mssv: newMssv,
+          hoTen: resolvedHoTen,
+          idSv: resolvedIdSv,
+          isMock: window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1",
+          origin: window.location.origin,
+          updatedAt: Date.now(),
+        };
+
+        profiles[newMssv] = {
+          ...(existingSnap || {}),
+          ...nextProfile,
+          plannedByDot: nextPlanned,
+          dataByDot: nextDataByDot,
+          ctkData: nextCtk,
+          customRatesByDot: nextRates,
+          ltThOverrides: nextOverrides,
+        };
+
+        await new Promise((r) =>
+          chrome.storage.local.set(
+            {
+              iuh_lhp_owner_mssv: newMssv,
+              iuh_ctk_owner_mssv: nextCtk ? newMssv : "",
+              iuh_lhp_profiles_by_mssv: profiles,
+              iuh_lhp_planned_by_dot: nextPlanned,
+              iuh_lhp_data_by_dot: nextDataByDot,
+              iuh_lhp_data: [],
+              iuh_ctk_data: nextCtk,
+              iuh_lhp_custom_rates_by_dot: nextRates,
+              iuh_lhp_lt_th_overrides: nextOverrides,
+              iuh_lhp_open_courses_by_dot: {},
+              iuh_lhp_open_classes_by_course: {},
+              iuh_dkhp_idsv: resolvedIdSv,
+              iuh_dkhp_active_profile: nextProfile,
+            },
+            r
+          )
+        );
+        _agentPlannedByDot = nextPlanned;
+        _agentActiveProfile = nextProfile;
+        renderAgentPanel();
+        return nextProfile;
+      }
+
+      // 3. Cùng một TKSV (prevOwner === newMssv): cập nhật bổ sung hoTen / _iDSV
+      const prevActive =
+        local?.iuh_dkhp_active_profile?.mssv === newMssv
+          ? local.iuh_dkhp_active_profile
+          : null;
+      const mergedIdSv = String(
+        detected.idSv || prevActive?.idSv || existingSnap?.idSv || local?.iuh_dkhp_idsv || ""
+      ).trim();
+      const mergedHoTen = String(
+        detected.hoTen || prevActive?.hoTen || existingSnap?.hoTen || ""
+      ).trim();
+
+      const nextProfile = {
+        mssv: newMssv,
+        hoTen: mergedHoTen,
+        idSv: mergedIdSv,
+        isMock: window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1",
+        origin: window.location.origin,
+        updatedAt: Date.now(),
+      };
+
+      profiles[newMssv] = {
+        ...(existingSnap || {}),
+        ...nextProfile,
+        plannedByDot: local?.iuh_lhp_planned_by_dot || existingSnap?.plannedByDot || {},
+        dataByDot: local?.iuh_lhp_data_by_dot || existingSnap?.dataByDot || {},
+        ctkData:
+          local?.iuh_ctk_owner_mssv === newMssv
+            ? local?.iuh_ctk_data || existingSnap?.ctkData || null
+            : existingSnap?.ctkData || null,
+        customRatesByDot:
+          local?.iuh_lhp_custom_rates_by_dot || existingSnap?.customRatesByDot || {},
+        ltThOverrides:
+          local?.iuh_lhp_lt_th_overrides || existingSnap?.ltThOverrides || {},
+      };
+
+      const patch = {
+        iuh_dkhp_active_profile: nextProfile,
+        iuh_lhp_profiles_by_mssv: profiles,
+      };
+      if (mergedIdSv) patch.iuh_dkhp_idsv = mergedIdSv;
+
+      await new Promise((r) => chrome.storage.local.set(patch, r));
+      _agentActiveProfile = nextProfile;
+      return nextProfile;
+    };
+
+    const p = _agentProfileReconcileTail.then(run, run);
+    _agentProfileReconcileTail = p.catch(() => {});
+    return p;
+  }
+
+  async function ensureAgentStudentProfile(fetchIdSvIfMissing = false) {
+    const pLower = window.location.pathname.toLowerCase();
+    if (
+      pLower.includes("dang-nhap") ||
+      pLower.includes("login") ||
+      document.getElementById("frmLogin") ||
+      document.getElementById("UserName")
+    ) {
+      return null;
+    }
+
+    const domIdentity = extractStudentIdentityFromDoc(document);
+    let profile = domIdentity.mssv
+      ? await reconcileAgentWorkspaceWithMssv(domIdentity)
+      : _agentActiveProfile;
+
+    if (fetchIdSvIfMissing && (!profile || !profile.idSv || !profile.mssv)) {
+      try {
+        const { res, text } = await agentEnqueue(() =>
+          fetchWithTimeout(
+            "/DangKyHocPhan",
+            { method: "GET", credentials: "include" },
+            12000
+          )
+        );
+        if (
+          res &&
+          res.ok &&
+          text &&
+          !text.includes("frmLogin") &&
+          !text.includes('id="UserName"')
+        ) {
+          const doc = new DOMParser().parseFromString(text, "text/html");
+          const fetchedIdentity = extractStudentIdentityFromDoc(doc, text);
+          const merged = {
+            mssv: fetchedIdentity.mssv || domIdentity.mssv || profile?.mssv || "",
+            hoTen: fetchedIdentity.hoTen || domIdentity.hoTen || profile?.hoTen || "",
+            idSv: fetchedIdentity.idSv || domIdentity.idSv || profile?.idSv || "",
+          };
+          if (merged.mssv) {
+            profile = await reconcileAgentWorkspaceWithMssv(merged);
+          } else if (merged.idSv) {
+            chrome.storage.local.set({ iuh_dkhp_idsv: merged.idSv });
+          }
+        }
+      } catch (_) {}
+    }
+
+    return profile;
+  }
+
+  async function initDkhpAgent() {
+    // 1. Trích xuất thụ động MSSV + Họ tên + _iDSV và cô lập không gian lưu trữ TRƯỚC KHI cào bảng #lopDaDK
+    await ensureAgentStudentProfile(true);
+
+    // 2. Tự động cào bảng lớp đã đăng ký khi mở trang dkhp.iuh.edu.vn
     scrapeLopDaDK();
 
     // Quan sát biến động bảng #lopDaDK (sau khi đăng ký / hủy môn) để cập nhật sang Dashboard
@@ -1665,9 +2105,10 @@
           return { ok: false, unauthenticated: true, ts: Date.now() };
         }
         const pingTs = Date.now();
+        const liveProfile = await ensureAgentStudentProfile(false);
         chrome.storage.local.set({ iuh_dkhp_last_heartbeat: pingTs });
         console.log("[DKHP Agent Keep-Alive] Heartbeat thành công lúc", new Date(pingTs).toLocaleTimeString("vi-VN"));
-        return { ok: true, ts: pingTs };
+        return { ok: true, ts: pingTs, profile: liveProfile };
       } catch (err) {
         return { ok: false, error: String(err), ts: Date.now() };
       }
@@ -1721,11 +2162,8 @@
           }
           try {
             const rawPath = String(request.path || "");
-            const safePath = rawPath.startsWith("https://dkhp.iuh.edu.vn")
-              ? rawPath.replace("https://dkhp.iuh.edu.vn", "")
-              : rawPath.startsWith("/")
-              ? rawPath
-              : "/" + rawPath;
+            const stripped = rawPath.replace(/^https?:\/\/[^/]+/i, "");
+            const safePath = stripped.startsWith("/") ? stripped : "/" + stripped;
             const method = (request.method || "POST").toUpperCase();
             const reqHeaders = { ...(request.headers || {}) };
             let reqBody = request.body !== undefined ? String(request.body) : undefined;
@@ -1793,6 +2231,17 @@
         })();
         return true;
       }
+      if (request.action === "getActiveDkhpProfile") {
+        (async () => {
+          if (isAgentOnLoginPage()) {
+            sendResponse({ ok: false, unauthenticated: true, profile: null });
+            return;
+          }
+          const profile = await ensureAgentStudentProfile(Boolean(request.ensureIdSv));
+          sendResponse({ ok: Boolean(profile?.mssv), profile: profile || null });
+        })();
+        return true;
+      }
       if (request.action === "dkhpHeartbeatPing" || request.action === "heartbeatPing") {
         (async () => {
           const result = await runDkhpHeartbeatPing(Boolean(request.force));
@@ -1806,15 +2255,23 @@
       chrome.storage.local.get(
         [
           "iuh_lhp_planned_by_dot",
+          "iuh_lhp_data_by_dot",
           "iuh_lhp_selected_dot",
           "iuh_dkhp_autostart_pending",
+          "iuh_dkhp_active_profile",
         ],
         resolve
       )
     );
 
+    if (stored.iuh_dkhp_active_profile && !_agentActiveProfile) {
+      _agentActiveProfile = stored.iuh_dkhp_active_profile;
+    }
     if (stored.iuh_lhp_planned_by_dot) {
       _agentPlannedByDot = stored.iuh_lhp_planned_by_dot;
+    }
+    if (stored.iuh_lhp_data_by_dot) {
+      _agentDataByDot = stored.iuh_lhp_data_by_dot;
     }
     if (stored.iuh_lhp_selected_dot) {
       _agentSelectedDot = String(stored.iuh_lhp_selected_dot);
@@ -1858,8 +2315,16 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     let shouldRender = false;
-    if (changes.iuh_lhp_planned_by_dot?.newValue) {
-      _agentPlannedByDot = changes.iuh_lhp_planned_by_dot.newValue;
+    if (changes.iuh_lhp_planned_by_dot) {
+      _agentPlannedByDot = changes.iuh_lhp_planned_by_dot.newValue || {};
+      shouldRender = true;
+    }
+    if (changes.iuh_lhp_data_by_dot) {
+      _agentDataByDot = changes.iuh_lhp_data_by_dot.newValue || {};
+      shouldRender = true;
+    }
+    if (changes.iuh_dkhp_active_profile?.newValue) {
+      _agentActiveProfile = changes.iuh_dkhp_active_profile.newValue;
       shouldRender = true;
     }
     if (changes.iuh_lhp_selected_dot?.newValue) {
