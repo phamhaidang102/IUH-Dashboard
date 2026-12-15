@@ -286,7 +286,7 @@ function buildScoreInputCell(value, extraClass) {
     .filter(Boolean)
     .join(" ");
   return `<td class="text-center" style="padding: 4px;">
-        <input type="number" step="0.1" class="${classes}" value="${v}" data-ori-val="${v}">
+        <input type="number" min="0" max="10" step="0.1" class="${classes}" value="${v}" data-ori-val="${v}">
     </td>`;
 }
 
@@ -335,7 +335,27 @@ function buildSubjectRow(sub, semIndex) {
   setGradeLetterClass(tr.querySelector(".cell-chu"), sub.diemChu);
 
   tr.querySelectorAll(".edit-input").forEach((inp) => {
-    inp.addEventListener("input", () => simulateRowCalculation(tr));
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "-" || e.key === "+" || e.key === "e" || e.key === "E") {
+        e.preventDefault();
+      }
+    });
+    inp.addEventListener("paste", (e) => {
+      const text = (e.clipboardData || window.clipboardData)?.getData("text") || "";
+      if (/[-+eE]/.test(text) || parseFloat(text) < 0) {
+        e.preventDefault();
+      }
+    });
+    inp.addEventListener("input", () => {
+      if (inp.value.includes("-")) {
+        inp.value = inp.value.replace(/-/g, "");
+      }
+      const parsed = parseFloat(inp.value);
+      if (!isNaN(parsed) && parsed < 0) {
+        inp.value = "0";
+      }
+      simulateRowCalculation(tr);
+    });
   });
 
   return tr;
@@ -2177,3 +2197,530 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 });
+
+// =========================================================================
+// FLOATING "TO BOTTOM" BUTTON FOR GRADES TABLE
+// =========================================================================
+(function initGradesToBottomButton() {
+  const btn = document.getElementById("btn-grades-to-bottom");
+  const tabGrades = document.getElementById("tab-content-grades");
+  const tableScroll = tabGrades ? tabGrades.querySelector(".table-scroll") : null;
+  const tbody = document.getElementById("grade-table-body");
+  const mainContent = document.querySelector(".main-content");
+  if (!btn || !tabGrades || !tableScroll) return;
+
+  function updateVisibility() {
+    const isGradesVisible = tabGrades.style.display !== "none";
+    if (!isGradesVisible) {
+      btn.classList.add("is-hidden");
+      return;
+    }
+    const distanceToBottom =
+      tableScroll.scrollHeight - (tableScroll.scrollTop + tableScroll.clientHeight);
+    const hasScrollableTable = tableScroll.scrollHeight > tableScroll.clientHeight + 80;
+    btn.classList.toggle("is-hidden", !hasScrollableTable || distanceToBottom < 60);
+  }
+
+  btn.addEventListener("click", () => {
+    tableScroll.scrollTo({
+      top: tableScroll.scrollHeight,
+      behavior: "smooth",
+    });
+    if (mainContent && mainContent.scrollHeight > mainContent.clientHeight) {
+      mainContent.scrollTo({
+        top: mainContent.scrollHeight,
+        behavior: "smooth",
+      });
+    }
+  });
+
+  tableScroll.addEventListener("scroll", updateVisibility, { passive: true });
+  window.addEventListener("resize", updateVisibility, { passive: true });
+
+  const tabObserver = new MutationObserver(updateVisibility);
+  tabObserver.observe(tabGrades, { attributes: true, attributeFilter: ["style"] });
+
+  if (tbody) {
+    const bodyObserver = new MutationObserver(() => {
+      requestAnimationFrame(updateVisibility);
+    });
+    bodyObserver.observe(tbody, { childList: true, subtree: true });
+  }
+
+  updateVisibility();
+})();
+
+// =========================================================================
+// BEGINNER GUIDE SPOTLIGHT ONBOARDING TOUR
+// =========================================================================
+(function initBeginnerGuide() {
+  const STORAGE_KEY = "iuh_beginner_guide_done_v1";
+  const root = document.getElementById("beginner-guide-root");
+  const spotlight = document.getElementById("beginner-guide-spotlight");
+  const arrow = document.getElementById("beginner-guide-arrow");
+  const popup = document.getElementById("beginner-guide-popup");
+  const badgeEl = document.getElementById("bg-guide-step-badge");
+  const dotsEl = document.getElementById("bg-guide-dots");
+  const titleEl = document.getElementById("bg-guide-title");
+  const descEl = document.getElementById("bg-guide-desc");
+  const btnSkip = document.getElementById("bg-guide-skip");
+  const btnNext = document.getElementById("bg-guide-next");
+  const btnOpenGuide = document.getElementById("btn-open-guide");
+
+  if (!root || !spotlight || !arrow || !popup || !btnSkip || !btnNext) return;
+
+  const STEPS = [
+    {
+      selector: "#btn-sync-grades",
+      placement: "bottom",
+      title: "Đồng bộ bảng điểm mới nhất",
+      desc: "Bấm nút này bất cứ lúc nào để kéo toàn bộ điểm học tập mới nhất trực tiếp từ cổng sv.iuh.edu.vn.",
+    },
+    {
+      selector: "#tab-content-grades .stats-grid",
+      placement: "bottom",
+      title: "Tổng quan tiến độ & Mục tiêu GPA",
+      desc: "Theo dõi nhanh số tín chỉ đã tích lũy, GPA hệ 10 / hệ 4 và tự động tính lộ trình điểm để đạt hạng tốt nghiệp mong muốn.",
+    },
+    {
+      selector: "#tab-content-grades .table-container",
+      placement: "top",
+      title: "Bảng điểm tương tác & Mô phỏng GPA",
+      desc: "Bấm trực tiếp vào bất kỳ ô điểm nào để thử tính điểm giả lập. Dùng nút ↓ Cuối bảng ở góc dưới-phải để nhảy nhanh xuống học kỳ mới nhất.",
+    },
+    {
+      selector: "#nav-schedule",
+      placement: "right",
+      title: "Lịch học & Đồng bộ Google Calendar",
+      desc: "Xem thời khóa biểu theo tuần, đếm ngược buổi học sắp tới và đồng bộ lịch học thẳng sang Google Calendar của bạn.",
+    },
+    {
+      selector: "#nav-ctk",
+      placement: "right",
+      title: "Chương trình khung (CTK)",
+      desc: "Tra cứu toàn bộ môn học bắt buộc/tự chọn, môn tiên quyết và biết ngay môn nào đã đạt hoặc chưa học.",
+    },
+    {
+      selector: "#nav-lhp",
+      placement: "right",
+      title: "Lịch học dự kiến (Smart ĐKHP)",
+      desc: "Lập kế hoạch lớp học phần, ướm đổi lớp (swap_preview) kiểm tra trùng lịch và hỗ trợ đăng ký nhanh trước khi chốt trên cổng trường.",
+    },
+    {
+      selector: "#nav-settings",
+      placement: "right",
+      title: "Cài đặt hệ thống",
+      desc: "Bây giờ hãy mở tab Cài đặt hệ thống để xem nhanh cách cấu hình đăng nhập tự động và đặc biệt là Link Google Apps Script (GAS).",
+    },
+    {
+      selector: "#setting-user",
+      tabNavId: "nav-settings",
+      tabPaneId: "tab-content-settings",
+      placement: "bottom",
+      title: "Tài khoản cổng SV & Tự động đăng nhập",
+      desc: "Nhập MSSV và mật khẩu cổng sv.iuh.edu.vn (lưu cục bộ trên trình duyệt của bạn), bật Auto Fill / Auto Login để AI tự giải CAPTCHA và đăng nhập nhanh.",
+    },
+    {
+      selector: "#gas-url-field-group",
+      tabNavId: "nav-settings",
+      tabPaneId: "tab-content-settings",
+      placement: "bottom",
+      title: "Link Google Apps Script (GAS) — Đồng bộ lịch",
+      desc: "Dán link Web App (/exec) tại đây để đồng bộ lịch học sang Google Calendar. Nếu chưa có, bấm ngay nút \"📖 Hướng dẫn tạo link GAS\" ở góc phải ô này để copy sẵn mã và làm theo 5 bước cực nhanh!",
+    },
+    {
+      selector: "#btn-save-settings",
+      tabNavId: "nav-settings",
+      tabPaneId: "tab-content-settings",
+      placement: "top",
+      title: "Lưu cấu hình & Xem lại hướng dẫn",
+      desc: "Sau khi nhập xong thông tin hoặc đổi màu lịch học, nhớ bấm nút này để lưu. Bạn có thể bấm \"❓ Hướng dẫn\" ở cuối Sidebar để mở lại tour bất cứ lúc nào!",
+    },
+  ];
+
+  let currentIndex = 0;
+  let isActive = false;
+
+  function markGuideDone() {
+    try {
+      if (window.chrome && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ [STORAGE_KEY]: true });
+      }
+    } catch (_) {}
+  }
+
+  const appContainer = document.querySelector(".app-container");
+
+  function closeGuide(persist = true) {
+    isActive = false;
+    root.classList.add("is-hidden");
+    if (appContainer) appContainer.inert = false;
+    if (persist) markGuideDone();
+  }
+
+  function renderDots() {
+    if (!dotsEl) return;
+    dotsEl.innerHTML = "";
+    for (let i = 0; i < STEPS.length; i++) {
+      const dot = document.createElement("span");
+      dot.className = "bg-guide-dot" + (i === currentIndex ? " is-active" : "");
+      dotsEl.appendChild(dot);
+    }
+  }
+
+  function positionStep() {
+    if (!isActive) return;
+    const step = STEPS[currentIndex];
+    const target = document.querySelector(step.selector);
+    if (!target) {
+      if (currentIndex < STEPS.length - 1) {
+        currentIndex++;
+        showStep(currentIndex);
+      } else {
+        closeGuide(true);
+      }
+      return;
+    }
+
+    const rect = target.getBoundingClientRect();
+    const pad = 6;
+    const spotTop = Math.max(4, rect.top - pad);
+    const spotLeft = Math.max(4, rect.left - pad);
+    const spotWidth = Math.min(window.innerWidth - spotLeft - 4, rect.width + pad * 2);
+    const spotHeight = Math.min(window.innerHeight - spotTop - 4, rect.height + pad * 2);
+
+    spotlight.style.top = `${spotTop}px`;
+    spotlight.style.left = `${spotLeft}px`;
+    spotlight.style.width = `${spotWidth}px`;
+    spotlight.style.height = `${spotHeight}px`;
+
+    const popupW = popup.offsetWidth || 340;
+    const popupH = popup.offsetHeight || 190;
+    const arrowGap = 62;
+    const margin = 16;
+
+    let placement = step.placement || "bottom";
+    if (placement === "bottom" && spotTop + spotHeight + arrowGap + popupH > window.innerHeight - margin) {
+      placement = "top";
+    }
+    if (placement === "top" && spotTop - arrowGap - popupH < margin) {
+      placement = "bottom";
+    }
+    if (placement === "right" && spotLeft + spotWidth + arrowGap + popupW > window.innerWidth - margin) {
+      placement = "bottom";
+    }
+
+    let popTop = 0;
+    let popLeft = 0;
+    let arrTop = 0;
+    let arrLeft = 0;
+    let arrDeg = 0;
+
+    if (placement === "right") {
+      popLeft = spotLeft + spotWidth + arrowGap;
+      popTop = Math.min(
+        window.innerHeight - popupH - margin,
+        Math.max(margin, spotTop + spotHeight / 2 - popupH / 2),
+      );
+      arrLeft = spotLeft + spotWidth + 4;
+      arrTop = spotTop + spotHeight / 2 - 16;
+      arrDeg = 180; // Arrow points left toward sidebar item
+    } else if (placement === "top") {
+      popLeft = Math.min(
+        window.innerWidth - popupW - margin,
+        Math.max(margin, spotLeft + spotWidth / 2 - popupW / 2),
+      );
+      popTop = Math.max(margin, spotTop - arrowGap - popupH);
+      arrLeft = Math.min(
+        popLeft + popupW - 44,
+        Math.max(popLeft + 16, spotLeft + spotWidth / 2 - 28),
+      );
+      arrTop = spotTop - 44;
+      arrDeg = 90; // Arrow points down toward target
+    } else {
+      // bottom
+      popLeft = Math.min(
+        window.innerWidth - popupW - margin,
+        Math.max(margin, spotLeft + spotWidth / 2 - popupW / 2),
+      );
+      popTop = Math.min(window.innerHeight - popupH - margin, spotTop + spotHeight + arrowGap);
+      arrLeft = Math.min(
+        popLeft + popupW - 44,
+        Math.max(popLeft + 16, spotLeft + spotWidth / 2 - 28),
+      );
+      arrTop = spotTop + spotHeight + 12;
+      arrDeg = -90; // Arrow points up toward target
+      if (arrTop > window.innerHeight - 44) {
+        // Tall target fills viewport: anchor arrow right above the clamped popup pointing up
+        arrTop = Math.max(8, popTop - 44);
+      }
+    }
+
+    arrTop = Math.min(window.innerHeight - 44, Math.max(8, arrTop));
+    arrLeft = Math.min(window.innerWidth - 60, Math.max(8, arrLeft));
+
+    popup.style.top = `${popTop}px`;
+    popup.style.left = `${popLeft}px`;
+    arrow.style.top = `${arrTop}px`;
+    arrow.style.left = `${arrLeft}px`;
+    arrow.style.transform = `rotate(${arrDeg}deg)`;
+  }
+
+  function showStep(idx) {
+    currentIndex = idx;
+    const step = STEPS[currentIndex];
+
+    if (step.tabNavId && step.tabPaneId) {
+      const pane = document.getElementById(step.tabPaneId);
+      const nav = document.getElementById(step.tabNavId);
+      if (nav && pane && pane.style.display === "none") {
+        nav.click();
+      }
+    }
+
+    badgeEl.textContent = `Bước ${currentIndex + 1} / ${STEPS.length}`;
+    titleEl.textContent = step.title;
+    descEl.textContent = step.desc;
+    btnNext.textContent =
+      currentIndex === STEPS.length - 1 ? "Bắt đầu dùng ✓" : "Tiếp theo →";
+    renderDots();
+
+    requestAnimationFrame(() => {
+      const target = document.querySelector(step.selector);
+      if (target) {
+        target.scrollIntoView({ behavior: "instant", block: "center" });
+      }
+      requestAnimationFrame(() => {
+        positionStep();
+      });
+    });
+  }
+
+  function startGuide() {
+    const navGrades = document.getElementById("nav-grades");
+    const tabGrades = document.getElementById("tab-content-grades");
+    if (navGrades && tabGrades && tabGrades.style.display === "none") {
+      navGrades.click();
+    }
+    isActive = true;
+    root.classList.remove("is-hidden");
+    if (appContainer) appContainer.inert = true;
+    showStep(0);
+    btnNext.focus();
+  }
+
+  btnNext.addEventListener("click", () => {
+    if (currentIndex < STEPS.length - 1) {
+      showStep(currentIndex + 1);
+    } else {
+      closeGuide(true);
+    }
+  });
+
+  btnSkip.addEventListener("click", () => {
+    closeGuide(true);
+  });
+
+  if (btnOpenGuide) {
+    btnOpenGuide.addEventListener("click", (e) => {
+      e.preventDefault();
+      startGuide();
+    });
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (!isActive) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeGuide(true);
+    } else if (e.key === "ArrowRight" || e.key === "Enter") {
+      e.preventDefault();
+      btnNext.click();
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    if (isActive) positionStep();
+  });
+
+  window.startIuhBeginnerGuide = startGuide;
+
+  // Auto-open on first visit only
+  setTimeout(() => {
+    try {
+      if (window.chrome && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.get([STORAGE_KEY], (res) => {
+          if (!res || !res[STORAGE_KEY]) {
+            startGuide();
+          }
+        });
+      }
+    } catch (_) {}
+  }, 450);
+})();
+
+// =========================================================================
+// GAS SETUP GUIDE MODAL & 1-CLICK CODE COPY
+// =========================================================================
+(function initGasGuideModal() {
+  const modal = document.getElementById("gas-guide-modal");
+  const btnOpen = document.getElementById("btn-open-gas-guide");
+  const btnClose = document.getElementById("btn-close-gas-guide");
+  const btnCloseFooter = document.getElementById("btn-close-gas-guide-footer");
+  const btnCopy = document.getElementById("btn-copy-gas-code");
+  const codePre = document.getElementById("gas-code-preview");
+
+  if (!modal || !btnOpen) return;
+
+  const GAS_SCRIPT_SOURCE = [
+    'function doPost(e) {',
+    '  if (!e || !e.postData) return ContentService.createTextOutput("No data");',
+    '',
+    '  try {',
+    '    const data = JSON.parse(e.postData.contents);',
+    '',
+    '    if (!data.weekStart || !data.weekEnd) {',
+    '      return ContentService.createTextOutput("ERROR: Missing range.");',
+    '    }',
+    '',
+    '    const cal = CalendarApp.getDefaultCalendar();',
+    '    const calendarId = cal.getId();',
+    '',
+    '    const deleteStart = new Date(data.weekStart + "T00:00:00+07:00");',
+    '    const deleteEnd = new Date(data.weekEnd + "T23:59:59+07:00");',
+    '',
+    '    // 1. XOA SU KIEN CU DE TRANH TRUNG LAP',
+    '    const oldEvents = cal.getEvents(deleteStart, deleteEnd);',
+    '    const eventsToDelete = oldEvents.filter(ev =>',
+    '      ev.getTitle().startsWith("[IUH]") || ev.getDescription().includes("IUH Calendar Sync")',
+    '    );',
+    '    eventsToDelete.forEach(ev => ev.deleteEvent());',
+    '',
+    '    // 2. TAO NHAN MAU (LABELS) CHO LICH DE HO TRO HEX TU DO',
+    '    const events = data.events || [];',
+    '    const uniqueColors = [...new Set(events.map(e => e.calendarColorHex))].filter(Boolean);',
+    '    const hexToLabelId = {};',
+    '',
+    '    if (uniqueColors.length > 0) {',
+    '      try {',
+    '        const scriptProps = PropertiesService.getScriptProperties();',
+    '        const cachedMap = JSON.parse(scriptProps.getProperty("IUH_HEX_LABEL_MAP") || "{}");',
+    '        const calData = Calendar.Calendars.get(calendarId);',
+    '        const labelProps = calData.labelProperties || {};',
+    '        const existingLabels = labelProps.eventLabels || [];',
+    '        const newLabels = [...existingLabels];',
+    '        let labelsAdded = false;',
+    '',
+    '        existingLabels.forEach(l => {',
+    '          const key = (l.backgroundColor || "").toLowerCase();',
+    '          if (key) hexToLabelId[key] = l.id;',
+    '        });',
+    '',
+    '        uniqueColors.forEach(hex => {',
+    '          const key = hex.toLowerCase();',
+    '          if (hexToLabelId[key]) return;',
+    '          const id = cachedMap[key] || Utilities.getUuid();',
+    '          newLabels.push({ id: id, backgroundColor: hex, name: "IUH Color " + hex });',
+    '          hexToLabelId[key] = id;',
+    '          cachedMap[key] = id;',
+    '          labelsAdded = true;',
+    '        });',
+    '',
+    '        if (labelsAdded) {',
+    '          Calendar.Calendars.patch({ labelProperties: { eventLabels: newLabels } }, calendarId);',
+    '          scriptProps.setProperty("IUH_HEX_LABEL_MAP", JSON.stringify(cachedMap));',
+    '          Utilities.sleep(500);',
+    '        }',
+    '      } catch (labelErr) {',
+    '        console.error("Loi tao label mau: " + labelErr.message);',
+    '      }',
+    '    }',
+    '',
+    '    // 3. THEM SU KIEN MOI',
+    '    events.forEach(ev => {',
+    '      try {',
+    '        let description = "GV: " + ev.teacher;',
+    '        if (ev.group) description += "\\nNHOM THI: " + ev.group;',
+    '        if (ev.note) description += "\\n\\nGHI CHU / CODE:\\n" + ev.note;',
+    '        description += "\\n\\n---\\nIUH Calendar Sync";',
+    '',
+    '        const newEvent = cal.createEvent(',
+    '          ev.subject,',
+    '          new Date(ev.start),',
+    '          new Date(ev.end),',
+    '          { location: ev.room, description: description }',
+    '        );',
+    '',
+    '        if (ev.calendarColorHex) {',
+    '          const labelId = hexToLabelId[ev.calendarColorHex.toLowerCase()];',
+    '          if (labelId) {',
+    '            try {',
+    '              const eventId = newEvent.getId().replace("@google.com", "");',
+    '              Calendar.Events.patch({ eventLabelId: labelId }, calendarId, eventId, { eventLabelVersion: 1 });',
+    '            } catch (colorErr) {',
+    '              console.error("Khong the set mau cho: " + ev.subject + " | " + colorErr.message);',
+    '            }',
+    '          }',
+    '        }',
+    '      } catch (innerErr) {',
+    '        console.error("Loi tao event: " + ev.subject, innerErr);',
+    '      }',
+    '    });',
+    '',
+    '    return ContentService.createTextOutput("SYNC SUCCESS.\\nDeleted: " + eventsToDelete.length + "\\nAdded: " + events.length);',
+    '  } catch (err) {',
+    '    return ContentService.createTextOutput("CRITICAL ERROR: " + err.toString());',
+    '  }',
+    '}',
+  ].join('\n');
+
+  if (codePre) {
+    codePre.textContent = GAS_SCRIPT_SOURCE;
+  }
+
+  // Fallback when Invoker Commands (command/commandfor) are not natively supported
+  if (!("commandForElement" in HTMLButtonElement.prototype)) {
+    btnOpen.addEventListener("click", () => {
+      if (!modal.open) modal.showModal();
+    });
+    if (btnClose) btnClose.addEventListener("click", () => modal.close());
+    if (btnCloseFooter) btnCloseFooter.addEventListener("click", () => modal.close());
+  }
+
+  // Fallback light-dismiss when <dialog closedby="any"> is not natively supported
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const isOutside = (e) => {
+      const r = modal.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    modal.addEventListener("pointerdown", (e) => {
+      pressedOutside = isOutside(e);
+    });
+    modal.addEventListener("pointerup", (e) => {
+      if (pressedOutside && isOutside(e)) modal.close();
+    });
+  }
+
+  if (btnCopy) {
+    btnCopy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(GAS_SCRIPT_SOURCE);
+      } catch (_) {
+        const ta = document.createElement("textarea");
+        ta.value = GAS_SCRIPT_SOURCE;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      const orig = btnCopy.textContent;
+      btnCopy.textContent = "✅ Đã copy mã GAS!";
+      setTimeout(() => {
+        btnCopy.textContent = orig;
+      }, 2000);
+    });
+  }
+})();

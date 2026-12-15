@@ -214,6 +214,7 @@
         >
           <a href="#" id="nav-export">📥 Xuất dữ liệu</a>
           <div style="border-top: 1px solid var(--border-color); margin: 8px 0;"></div>
+          <a href="#" id="btn-open-guide">❓ Hướng dẫn</a>
           <a
             href="#"
             id="nav-settings"
@@ -335,6 +336,19 @@
                 </tbody>
               </table>
             </div>
+            <button
+              type="button"
+              id="btn-grades-to-bottom"
+              class="grades-to-bottom-btn is-hidden"
+              title="Cuộn xuống cuối bảng điểm"
+              aria-label="Cuộn xuống cuối bảng điểm"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 5v14"></path>
+                <path d="m19 12-7 7-7-7"></path>
+              </svg>
+              <span>Cuối bảng</span>
+            </button>
           </section>
         </div>
 
@@ -466,17 +480,28 @@
               </div>
             </div>
 
-            <div style="margin-bottom: 24px">
-              <label
-                for="setting-webapp-url"
-                style="
-                  display: block;
-                  margin-bottom: 8px;
-                  font-weight: 600;
-                  font-size: 15px;
-                "
-                >Link Google Apps Script (GAS):</label
-              >
+            <div id="gas-url-field-group" style="margin-bottom: 24px">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;">
+                <label
+                  for="setting-webapp-url"
+                  style="
+                    display: block;
+                    margin: 0;
+                    font-weight: 600;
+                    font-size: 15px;
+                  "
+                  >Link Google Apps Script (GAS):</label
+                >
+                <button
+                  type="button"
+                  id="btn-open-gas-guide"
+                  class="gas-guide-trigger-btn"
+                  command="show-modal"
+                  commandfor="gas-guide-modal"
+                >
+                  📖 Hướng dẫn tạo link GAS
+                </button>
+              </div>
               <input
                 type="url"
                 id="setting-webapp-url"
@@ -1433,6 +1458,95 @@
           >
             Cập nhật (Enter)
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- GAS Setup Guide Modal (Native Top-Layer <dialog> with light-dismiss) -->
+    <dialog id="gas-guide-modal" class="gas-modal-dialog" closedby="any" aria-labelledby="gas-modal-title">
+      <div class="gas-modal-card">
+        <div class="gas-modal-header">
+          <div>
+            <h1 id="gas-modal-title" class="gas-modal-title">📖 Hướng dẫn tạo Link Google Apps Script (GAS)</h1>
+            <p class="gas-modal-subtitle">Chỉ cần thiết lập 1 lần (~2 phút) để đồng bộ lịch học IUH lên Google Calendar cá nhân.</p>
+          </div>
+          <button type="button" id="btn-close-gas-guide" class="gas-modal-close" command="close" commandfor="gas-guide-modal" aria-label="Đóng hướng dẫn GAS">✕</button>
+        </div>
+
+        <ol class="gas-steps-list">
+          <li>
+            <span class="gas-step-num">1</span>
+            <div>
+              Truy cập <a href="https://script.google.com" target="_blank" rel="noopener noreferrer">script.google.com</a> bằng tài khoản Google muốn đồng bộ lịch, sau đó bấm <strong>Dự án mới (New project)</strong>.
+            </div>
+          </li>
+          <li>
+            <span class="gas-step-num">2</span>
+            <div>
+              Xóa toàn bộ code mặc định trong file <code>Code.gs</code>, bấm nút <strong>📋 Copy mã GAS</strong> bên dưới và dán vào (nhấn <code>Ctrl + S</code> để lưu).
+            </div>
+          </li>
+          <li>
+            <span class="gas-step-num">3</span>
+            <div>
+              Ở cột bên trái mục <strong>Dịch vụ (Services)</strong> bấm dấu <strong>+</strong> → chọn <strong>Google Calendar API</strong> → bấm <strong>Thêm (Add)</strong> <em>(bắt buộc để giữ đúng màu lịch học)</em>.
+            </div>
+          </li>
+          <li>
+            <span class="gas-step-num">4</span>
+            <div>
+              Bấm <strong>Triển khai (Deploy)</strong> → <strong>Tùy chọn triển khai mới (New deployment)</strong> → chọn loại <strong>Ứng dụng web (Web app)</strong>:<br />
+              • Thực thi dưới tư cách: <strong>Tôi (Me)</strong><br />
+              • Ai có quyền truy cập: <strong>Bất kỳ ai (Anyone)</strong><br />
+              → Bấm <strong>Triển khai</strong> và cấp quyền truy cập Google Calendar.
+            </div>
+          </li>
+          <li>
+            <span class="gas-step-num">5</span>
+            <div>
+              Copy đường link Web App kết thúc bằng <code>/exec</code>, dán vào ô <strong>Link Google Apps Script (GAS)</strong> rồi bấm <strong>💾 Lưu cấu hình hệ thống</strong>.
+            </div>
+          </li>
+        </ol>
+
+        <details class="gas-code-details">
+          <summary>Xem trước mã nguồn <code>GAS/Code.js</code></summary>
+          <pre id="gas-code-preview" class="gas-code-pre"></pre>
+        </details>
+
+        <div class="gas-modal-actions">
+          <button type="button" id="btn-copy-gas-code" class="bg-guide-btn-next" autofocus>📋 Copy mã GAS</button>
+          <a href="https://script.google.com" target="_blank" rel="noopener noreferrer" class="gas-modal-link-btn">↗ Mở script.google.com</a>
+          <button type="button" id="btn-close-gas-guide-footer" class="bg-guide-btn-skip" command="close" commandfor="gas-guide-modal" style="margin-left: auto;">Đóng</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Beginner Guide Spotlight Onboarding Overlay -->
+    <div id="beginner-guide-root" class="bg-guide-root is-hidden" role="dialog" aria-modal="true" aria-labelledby="bg-guide-title">
+      <div id="beginner-guide-backdrop" class="bg-guide-backdrop"></div>
+      <div id="beginner-guide-spotlight" class="bg-guide-spotlight" aria-hidden="true"></div>
+      <div id="beginner-guide-arrow" class="bg-guide-arrow" aria-hidden="true">
+        <svg viewBox="0 0 64 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="bgArrowGrad" x1="0" y1="18" x2="60" y2="18" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#38bdf8" />
+              <stop offset="100%" stop-color="#fbbf24" />
+            </linearGradient>
+          </defs>
+          <path d="M4 18H54M54 18L39 6M54 18L39 30" stroke="url(#bgArrowGrad)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </div>
+      <div id="beginner-guide-popup" class="bg-guide-popup">
+        <div class="bg-guide-header">
+          <span id="bg-guide-step-badge" class="bg-guide-step-badge">Bước 1 / 7</span>
+          <div id="bg-guide-dots" class="bg-guide-dots" aria-hidden="true"></div>
+        </div>
+        <h3 id="bg-guide-title" class="bg-guide-title"></h3>
+        <p id="bg-guide-desc" class="bg-guide-desc"></p>
+        <div class="bg-guide-actions">
+          <button type="button" id="bg-guide-skip" class="bg-guide-btn-skip">Biết rồi</button>
+          <button type="button" id="bg-guide-next" class="bg-guide-btn-next">Tiếp theo →</button>
         </div>
       </div>
     </div>
