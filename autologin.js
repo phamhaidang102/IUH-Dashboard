@@ -29,6 +29,7 @@ chrome.storage.sync.get(
     // Reset bộ đếm retry và báo cho background.js biết nếu đang khôi phục Session
     if (!isLoginPage) {
       sessionStorage.removeItem("iuh_login_retry_count");
+      sessionStorage.removeItem("iuh_login_refresh_count");
       if (isGhostTab) {
         sessionStorage.removeItem("iuh_auto_sync_active");
       }
@@ -41,28 +42,53 @@ chrome.storage.sync.get(
     }
 
     // =========================================================================
-    // 🛡️ TÍNH NĂNG: LÀM MỚI TRANG NẾU LỖI ĐĂNG NHẬP (MAX 5 LẦN CHỈ TRÊN TRANG LOGIN)
+    // 🛡️ TÍNH NĂNG: ĐĂNG NHẬP 2 LẦN THẤT BẠI -> LÀM MỚI TRANG WEB (CHỐNG LẶP VÔ HẠN)
     // =========================================================================
+    const MAX_RETRIES_BEFORE_REFRESH = 2;
+    const MAX_TOTAL_REFRESHES = 2;
+
     let retryCount = parseInt(
       sessionStorage.getItem("iuh_login_retry_count") || "0",
       10,
     );
+    let refreshCount = parseInt(
+      sessionStorage.getItem("iuh_login_refresh_count") || "0",
+      10,
+    );
 
-    if (retryCount >= 5) {
-      console.warn(
-        "[IUH Sync] 🔄 Đã vượt quá 5 lần thử đăng nhập. Đang tiến hành dừng vòng lặp...",
-      );
-
-      // Reset bộ đếm VÀ XÓA LUÔN CỜ AUTO SYNC TRONG SESSION ĐỂ CẮT VÒNG LẶP
+    function triggerCleanPageRefresh() {
       sessionStorage.removeItem("iuh_login_retry_count");
-      sessionStorage.removeItem("iuh_auto_sync_active");
+      if (refreshCount >= MAX_TOTAL_REFRESHES) {
+        console.warn(
+          `[IUH Sync] 🛑 Đã làm mới trang ${MAX_TOTAL_REFRESHES} lần nhưng vẫn đăng nhập thất bại. Dừng vòng lặp tự động.`,
+        );
+        sessionStorage.removeItem("iuh_login_refresh_count");
+        sessionStorage.removeItem("iuh_auto_sync_active");
+        return;
+      }
+
+      sessionStorage.setItem(
+        "iuh_login_refresh_count",
+        (refreshCount + 1).toString(),
+      );
+      console.warn(
+        `[IUH Sync] 🔄 Đăng nhập thất bại ${MAX_RETRIES_BEFORE_REFRESH} lần liên tiếp. Đang làm mới trang web (lần ${refreshCount + 1}/${MAX_TOTAL_REFRESHES})...`,
+      );
+      // Dùng GET replace để tránh hộp thoại "Confirm Form Resubmission" của trình duyệt
+      const cleanUrl =
+        window.location.origin +
+        window.location.pathname +
+        (isGhostTab ? "?auto_sync_mode=1" : "");
+      window.location.replace(cleanUrl);
+    }
+
+    if (retryCount >= MAX_RETRIES_BEFORE_REFRESH) {
+      triggerCleanPageRefresh();
       return;
     }
 
-    sessionStorage.setItem(
-      "iuh_login_retry_count",
-      (retryCount + 1).toString(),
-    );
+    const currentAttempt = retryCount + 1;
+    sessionStorage.setItem("iuh_login_retry_count", currentAttempt.toString());
     // =========================================================================
 
     const loginBtn = document.querySelector(
@@ -83,7 +109,7 @@ chrome.storage.sync.get(
         passField.dispatchEvent(new Event("change", { bubbles: true }));
 
         console.log(
-          `[IUH Sync] 👤 Đã tự động điền MSSV & Mật khẩu (Lần thử: ${retryCount + 1}/5).`,
+          `[IUH Sync] 👤 Đã tự động điền MSSV & Mật khẩu (Lần thử: ${currentAttempt}/${MAX_RETRIES_BEFORE_REFRESH}).`,
         );
         hasFilledSuccessfully = true;
       } else {
@@ -109,6 +135,13 @@ chrome.storage.sync.get(
         console.log("[IUH Sync] 🚀 Đợi 1.5 giây mô phỏng người thật...");
         await sleep(1500);
         loginBtn.click();
+
+        // Fallback: nếu sau 5 giây trang không tự điều hướng/reload (lỗi tại chỗ) và đã đủ 2 lần thử -> tự refresh trang
+        setTimeout(() => {
+          if (currentAttempt >= MAX_RETRIES_BEFORE_REFRESH) {
+            triggerCleanPageRefresh();
+          }
+        }, 5000);
       }
     });
   },
