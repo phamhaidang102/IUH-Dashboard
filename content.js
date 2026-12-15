@@ -294,16 +294,114 @@
     }
   }
 
-  function preprocessCaptcha(imgElement) {
-    const canvas = document.createElement("canvas");
-    canvas.width = 150;
-    canvas.height = 50;
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(imgElement, 0, 0, 150, 50);
-    return tf.tidy(() => {
-      let tensor = tf.browser.fromPixels(ctx.getImageData(0, 0, 150, 50), 1);
-      return tensor.toFloat().div(tf.scalar(255.0)).expandDims(0);
-    });
+  /**
+   * V4_JS_FastInpaint_RG80 - Remove dark-navy Salt & Pepper + Line Distortion (G < 80 && R < 80)
+   * using 3-iteration 3x3 valid-neighbor mean inpainting.
+   */
+  function cleanImageV4FastInpaint(rgba, width, height, iters = 3) {
+    const n = width * height;
+    const gray = new Float32Array(n);
+    const valid = new Uint8Array(n);
+
+    let colorDiffSum = 0;
+    for (let i = 0; i < n; i++) {
+      const off = i * 4;
+      const r = rgba[off];
+      const g = rgba[off + 1];
+      const b = rgba[off + 2];
+      colorDiffSum += Math.abs(b - r);
+      gray[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+    const isColor = colorDiffSum / n > 3.0;
+    if (!isColor) return gray;
+
+    for (let i = 0; i < n; i++) {
+      const off = i * 4;
+      const r = rgba[off];
+      const g = rgba[off + 1];
+      valid[i] = g < 80 && r < 80 ? 0 : 1;
+    }
+
+    const nextGray = new Float32Array(n);
+    const nextValid = new Uint8Array(n);
+
+    for (let pass = 0; pass < iters; pass++) {
+      nextGray.set(gray);
+      nextValid.set(valid);
+
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const idx = y * width + x;
+          if (valid[idx] === 1) continue;
+
+          let sum = 0;
+          let cnt = 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            const ny = Math.min(height - 1, Math.max(0, y + dy));
+            for (let dx = -1; dx <= 1; dx++) {
+              if (dx === 0 && dy === 0) continue;
+              const nx = Math.min(width - 1, Math.max(0, x + dx));
+              const nIdx = ny * width + nx;
+              if (valid[nIdx] === 1) {
+                sum += gray[nIdx];
+                cnt++;
+              }
+            }
+          }
+
+          if (cnt > 0) {
+            nextGray[idx] = sum / cnt;
+            nextValid[idx] = 1;
+          }
+        }
+      }
+
+      gray.set(nextGray);
+      valid.set(nextValid);
+    }
+
+    for (let i = 0; i < n; i++) {
+      if (valid[i] === 0) gray[i] = 255.0;
+    }
+    return gray;
+  }
+
+  function preprocessCaptcha(imgElement, targetWidth = 150, targetHeight = 50) {
+    const srcW = imgElement.naturalWidth || imgElement.width;
+    const srcH = imgElement.naturalHeight || imgElement.height;
+
+    const srcCanvas = document.createElement("canvas");
+    srcCanvas.width = srcW;
+    srcCanvas.height = srcH;
+    const srcCtx = srcCanvas.getContext("2d");
+    srcCtx.drawImage(imgElement, 0, 0, srcW, srcH);
+
+    const imgData = srcCtx.getImageData(0, 0, srcW, srcH);
+    const cleanedGray = cleanImageV4FastInpaint(imgData.data, srcW, srcH, 3);
+
+    for (let i = 0; i < cleanedGray.length; i++) {
+      const v = Math.max(0, Math.min(255, Math.round(cleanedGray[i])));
+      const off = i * 4;
+      imgData.data[off] = v;
+      imgData.data[off + 1] = v;
+      imgData.data[off + 2] = v;
+      imgData.data[off + 3] = 255;
+    }
+    srcCtx.putImageData(imgData, 0, 0);
+
+    const dstCanvas = document.createElement("canvas");
+    dstCanvas.width = targetWidth;
+    dstCanvas.height = targetHeight;
+    const dstCtx = dstCanvas.getContext("2d");
+    dstCtx.drawImage(srcCanvas, 0, 0, targetWidth, targetHeight);
+
+    const dstData = dstCtx.getImageData(0, 0, targetWidth, targetHeight).data;
+    const floatBuf = new Float32Array(targetWidth * targetHeight);
+    for (let i = 0; i < floatBuf.length; i++) {
+      floatBuf[i] = dstData[i * 4] / 255.0;
+    }
+
+    return tf.tensor4d(floatBuf, [1, targetHeight, targetWidth, 1]);
   }
 
   async function solveIUHCaptcha() {
