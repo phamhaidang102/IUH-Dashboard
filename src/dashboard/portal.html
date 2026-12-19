@@ -3,7 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <title>IUH Alternative Dashboard</title>
+    <link id="app-favicon" rel="icon" type="image/png" href="../../assets/icons/dark/icon-32.png" />
+    <script src="theme-init.js"></script>
     <link rel="stylesheet" href="portal.css" />
     <style>
       /* Portal Color Picker Widget */
@@ -30,7 +33,7 @@
         width: 26px;
         height: 26px;
         border-radius: 50%;
-        border: 2px solid rgba(255, 255, 255, 0.2);
+        border: 2px solid var(--border-color);
         flex-shrink: 0;
         transition: transform 0.15s;
       }
@@ -194,7 +197,16 @@
     <div class="app-container">
       <a href="#main-content" class="skip-link visually-hidden">Bỏ qua thanh điều hướng, tới nội dung chính</a>
       <aside class="left-sidebar">
-        <div class="sidebar-logo">🎓 IUH Dashboard</div>
+        <div class="sidebar-logo">
+          <img
+            id="sidebar-brand-icon"
+            src="../../assets/icons/dark/icon-32.png"
+            alt=""
+            width="26"
+            height="26"
+          />
+          <span>IUH Dashboard</span>
+        </div>
 
         <nav class="sidebar-nav" aria-label="Điều hướng chính">
           <a href="#" id="nav-grades" class="active">📊 Kết quả học tập</a>
@@ -372,9 +384,43 @@
               width: 100%;
               max-width: 760px;
               margin: 40px auto;
-              box-shadow: 0 15px 35px rgba(0, 0, 0, 0.2);
+              box-shadow: var(--card-shadow);
             "
           >
+            <div class="theme-settings-block" id="settings-theme-section">
+              <div class="theme-settings-header">
+                <span class="theme-settings-title">🎨 Giao diện &amp; Biểu tượng Extension</span>
+                <span class="theme-settings-sub">Tự đồng bộ màu trang &amp; icon thanh Chrome (A1 ↔ A3)</span>
+              </div>
+              <div class="theme-choice-grid" role="group" aria-label="Chọn giao diện sáng hoặc tối">
+                <button type="button" class="theme-choice-btn" data-theme-choice="system" aria-pressed="false">
+                  <span class="theme-choice-icon" aria-hidden="true">🖥️</span>
+                  <span class="theme-choice-meta">
+                    <span class="theme-choice-label">Tự động (Theo Chrome)</span>
+                    <span class="theme-choice-hint">Hiện tại: <strong id="theme-system-current-label">Tối · A3</strong></span>
+                  </span>
+                </button>
+                <button type="button" class="theme-choice-btn" data-theme-choice="light" aria-pressed="false">
+                  <span class="theme-choice-icon" aria-hidden="true">
+                    <img src="../../assets/icons/light/icon-32.png" alt="" width="24" height="24" />
+                  </span>
+                  <span class="theme-choice-meta">
+                    <span class="theme-choice-label">Sáng (Crisp Ice Slate)</span>
+                    <span class="theme-choice-hint">Dùng biểu tượng A1</span>
+                  </span>
+                </button>
+                <button type="button" class="theme-choice-btn" data-theme-choice="dark" aria-pressed="false">
+                  <span class="theme-choice-icon" aria-hidden="true">
+                    <img src="../../assets/icons/dark/icon-32.png" alt="" width="24" height="24" />
+                  </span>
+                  <span class="theme-choice-meta">
+                    <span class="theme-choice-label">Tối (Dark Slate)</span>
+                    <span class="theme-choice-hint">Dùng biểu tượng A3</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+
             <div style="margin-bottom: 24px">
               <label
                 for="setting-user"

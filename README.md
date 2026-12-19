@@ -145,10 +145,18 @@ Dự án phát triển theo mô hình **Single Page Application (SPA)** hiện �
 
 ```text
 IUH-Dashboard/
+├── assets/
+│   └── icons/
+│       ├── light/          # Bộ icon Light Theme A1 (16/32/48/128px)
+│       ├── dark/           # Bộ icon Dark Theme A3 mặc định (16/32/48/128px)
+│       └── backup/         # Bộ icon dự phòng Hướng B — Dark Bento (16/32/48/128px)
 ├── src/
 │   ├── background/
-│   │   ├── background.js   # Service Worker nền tảng Manifest V3
+│   │   ├── background.js   # Service Worker MV3 (Heartbeat, Ghost Tab, Auto-Icon A1↔A3)
 │   │   └── rules.json      # Quy tắc declarativeNetRequest cho Header Origin/Referer
+│   ├── offscreen/
+│   │   ├── theme-watcher.html
+│   │   └── theme-watcher.js # Offscreen MATCH_MEDIA theo dõi Dark/Light Chrome 24/7
 │   ├── content/
 │   │   ├── autologin.js    # Tự động hóa đăng nhập và kích hoạt model Captcha
 │   │   ├── bridge.js       # Cầu nối dữ liệu giữa MAIN world và Extension Context
@@ -159,9 +167,10 @@ IUH-Dashboard/
 │   │   ├── data-exporter.js # Xuất bảng điểm / CTK / LHP sang Excel & Word
 │   │   ├── dkhp-api.js      # Logic CTK, Smart ĐKHP, Sniper Mode & swap_preview
 │   │   ├── grade-scraper.js # Cào và phân tích kết quả học tập
-│   │   ├── portal.css       # Dark Slate UI Stylesheet
+│   │   ├── portal.css       # Dual-theme Crisp Ice Slate (Light) & Dark Slate (Dark)
 │   │   ├── portal.html      # Giao diện SPA Dashboard chính
-│   │   └── portal.js        # Logic Lịch học, Giả lập GPA, GAS Sync & Hướng dẫn
+│   │   ├── portal.js        # Logic Lịch học, Giả lập GPA, GAS Sync & Hướng dẫn
+│   │   └── theme-init.js    # Nạp đồng bộ Light/Dark/System không nháy FOUC & đồng bộ favicon
 │   └── options/
 │       ├── options.html    # Giao diện trang cấu hình tài khoản và thiết lập tiện ích
 │       └── options.js      # Logic lưu trữ và quản lý cấu hình tiện ích
