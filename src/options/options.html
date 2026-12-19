@@ -2,40 +2,60 @@
 <html>
   <head>
     <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
     <title>IUH Calendar Sync - Dashboard Cấu Hình</title>
+    <link id="app-favicon" rel="icon" type="image/png" href="../../assets/icons/dark/icon-32.png" />
+    <script src="../dashboard/theme-init.js"></script>
     <style>
+      :root {
+        color-scheme: light dark;
+        --opt-bg: light-dark(#f8fafc, #0f172a);
+        --opt-card: light-dark(#ffffff, #1b2336);
+        --opt-surface: light-dark(#f1f5f9, #1e293b);
+        --opt-text: light-dark(#0f172a, #f8fafc);
+        --opt-muted: light-dark(#475569, #94a3b8);
+        --opt-border: light-dark(#e2e8f0, #334155);
+        --opt-primary: light-dark(#2563eb, #3b82f6);
+      }
+      :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+        color-scheme: dark;
+      }
+      :root:has(> head > meta[name="color-scheme"][content="light"]) {
+        color-scheme: light;
+      }
       body {
         font-family: "Segoe UI", Roboto, sans-serif;
-        background-color: #f3f4f6;
+        background-color: var(--opt-bg);
         margin: 0;
         padding: 40px;
-        color: #333;
+        color: var(--opt-text);
       }
       .container {
         max-width: 750px;
-        background: white;
+        background: var(--opt-card);
         margin: 0 auto;
         padding: 30px;
         border-radius: 12px;
-        box-shadow: 0 4px 25px rgba(0, 0, 0, 0.08);
+        border: 1px solid var(--opt-border);
+        box-shadow: light-dark(0 4px 25px rgba(15, 23, 42, 0.08), 0 12px 32px rgba(2, 6, 23, 0.5));
       }
       h2 {
         text-align: center;
-        color: #b71a1a;
+        color: light-dark(#1d4ed8, #60a5fa);
         margin-top: 0;
         padding-bottom: 15px;
-        border-bottom: 2px solid #f3f4f6;
+        border-bottom: 2px solid var(--opt-border);
       }
 
       .section {
         margin-top: 25px;
         padding-bottom: 20px;
-        border-bottom: 1px solid #eee;
+        border-bottom: 1px solid var(--opt-border);
       }
       .section-title {
         font-size: 16px;
         font-weight: bold;
-        color: #1a73e8;
+        color: var(--opt-primary);
         margin-bottom: 15px;
         display: flex;
         align-items: center;
@@ -47,14 +67,16 @@
         font-weight: 600;
         display: block;
         margin-top: 12px;
-        color: #555;
+        color: var(--opt-muted);
       }
       input[type="text"],
       input[type="password"] {
         width: 100%;
         padding: 10px;
         margin-top: 6px;
-        border: 1px solid #ccc;
+        border: 1px solid var(--opt-border);
+        background: var(--opt-bg);
+        color: var(--opt-text);
         border-radius: 6px;
         box-sizing: border-box;
         outline: none;
@@ -62,8 +84,46 @@
       }
       input:focus,
       select:focus {
-        border-color: #1a73e8;
-        box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.15);
+        border-color: var(--opt-primary);
+        box-shadow: 0 0 0 3px light-dark(rgba(37, 99, 235, 0.15), rgba(59, 130, 246, 0.25));
+      }
+      .opt-theme-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .opt-theme-btn {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 12px;
+        border-radius: 9px;
+        border: 1.5px solid var(--opt-border);
+        background: var(--opt-bg);
+        color: var(--opt-text);
+        cursor: pointer;
+        text-align: left;
+        font-family: inherit;
+      }
+      .opt-theme-btn.is-active {
+        border-color: var(--opt-primary);
+        background: light-dark(rgba(37, 99, 235, 0.08), rgba(59, 130, 246, 0.16));
+      }
+      .opt-theme-btn img {
+        width: 22px;
+        height: 22px;
+        border-radius: 5px;
+        display: block;
+      }
+      .opt-theme-label {
+        font-size: 13px;
+        font-weight: 700;
+        display: block;
+      }
+      .opt-theme-sub {
+        font-size: 11px;
+        color: var(--opt-muted);
+        display: block;
       }
 
       /* ============================================================
@@ -277,7 +337,7 @@
         align-items: center;
         justify-content: space-between;
         margin-top: 12px;
-        background: #f8f9fa;
+        background: var(--opt-surface);
         padding: 12px;
         border-radius: 8px;
       }
@@ -353,6 +413,33 @@
   <body>
     <div class="container">
       <h2>⚙️ BẢNG ĐIỀU KHIỂN EXTENSION IUH SYNC</h2>
+
+      <div class="section">
+        <div class="section-title">🎨 Giao diện &amp; Biểu tượng Extension (A1 ↔ A3)</div>
+        <div class="opt-theme-grid" role="group" aria-label="Chọn giao diện sáng hoặc tối">
+          <button type="button" class="opt-theme-btn" data-theme-choice="system" aria-pressed="false">
+            <span aria-hidden="true">🖥️</span>
+            <span>
+              <span class="opt-theme-label">Tự động (Chrome)</span>
+              <span class="opt-theme-sub">Hiện tại: <strong id="theme-system-current-label">Tối · A3</strong></span>
+            </span>
+          </button>
+          <button type="button" class="opt-theme-btn" data-theme-choice="light" aria-pressed="false">
+            <img src="../../assets/icons/light/icon-32.png" alt="" />
+            <span>
+              <span class="opt-theme-label">Sáng (Ice Slate)</span>
+              <span class="opt-theme-sub">Biểu tượng A1</span>
+            </span>
+          </button>
+          <button type="button" class="opt-theme-btn" data-theme-choice="dark" aria-pressed="false">
+            <img src="../../assets/icons/dark/icon-32.png" alt="" />
+            <span>
+              <span class="opt-theme-label">Tối (Dark Slate)</span>
+              <span class="opt-theme-sub">Biểu tượng A3</span>
+            </span>
+          </button>
+        </div>
+      </div>
 
       <div class="section">
         <div class="section-title">🔗 Cấu hình API &amp; Tài khoản</div>

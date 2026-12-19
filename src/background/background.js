@@ -2,8 +2,169 @@
 
 const SYNC_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000; // 7 ngày
 const GHOST_TAB_WATCHDOG_MS = 90 * 1000; // Thu hồi Ghost Tab lịch học nếu kẹt quá 90s
+const OFFSCREEN_THEME_PATH = "src/offscreen/theme-watcher.html";
+const EXTENSION_ICON_SETS = {
+  light: {
+    16: "/assets/icons/light/icon-16.png",
+    32: "/assets/icons/light/icon-32.png",
+    48: "/assets/icons/light/icon-48.png",
+    128: "/assets/icons/light/icon-128.png",
+  },
+  dark: {
+    16: "/assets/icons/dark/icon-16.png",
+    32: "/assets/icons/dark/icon-32.png",
+    48: "/assets/icons/dark/icon-48.png",
+    128: "/assets/icons/dark/icon-128.png",
+  },
+};
 let isSyncTabSpawning = false; // Cờ khóa chống mở nhiều tab cùng lúc
 let syncWatchdogTimer = null;
+let offscreenCreatePromise = null;
+
+// ==============================================================================
+// 0A. AUTO-ICON SYNC (A1 LIGHT <-> A3 DARK) QUA CHROME OFFSCREEN MATCH_MEDIA
+// ==============================================================================
+async function hasThemeWatcherOffscreen() {
+  if (!chrome.offscreen) return false;
+  if (typeof chrome.runtime.getContexts === "function") {
+    const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_THEME_PATH);
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: ["OFFSCREEN_DOCUMENT"],
+      documentUrls: [offscreenUrl],
+    });
+    return contexts.length > 0;
+  }
+  if (typeof chrome.offscreen.hasDocument === "function") {
+    return await chrome.offscreen.hasDocument();
+  }
+  return false;
+}
+
+async function ensureThemeWatcherOffscreen() {
+  if (!chrome.offscreen || typeof chrome.offscreen.createDocument !== "function") {
+    return false;
+  }
+  try {
+    if (await hasThemeWatcherOffscreen()) return true;
+    if (offscreenCreatePromise) {
+      await offscreenCreatePromise;
+      return true;
+    }
+    offscreenCreatePromise = chrome.offscreen.createDocument({
+      url: OFFSCREEN_THEME_PATH,
+      reasons: ["MATCH_MEDIA"],
+      justification:
+        "Watch Chrome/OS prefers-color-scheme changes to sync the extension toolbar icon between light (A1) and dark (A3) variants.",
+    });
+    await offscreenCreatePromise;
+    return true;
+  } catch (err) {
+    // Ignore benign race where Chrome already created the single offscreen document
+    if (!String(err?.message || err).includes("Only a single offscreen")) {
+      console.warn("[IUH Background] Không thể tạo offscreen theme-watcher:", err);
+    }
+    return false;
+  } finally {
+    offscreenCreatePromise = null;
+  }
+}
+
+async function closeThemeWatcherOffscreen() {
+  if (!chrome.offscreen || typeof chrome.offscreen.closeDocument !== "function") {
+    return;
+  }
+  try {
+    if (await hasThemeWatcherOffscreen()) {
+      await chrome.offscreen.closeDocument();
+    }
+  } catch (_) {}
+}
+
+async function loadIconImageData(mode) {
+  const sizes = [16, 32, 48, 128];
+  const imageData = {};
+  for (const sz of sizes) {
+    const url = chrome.runtime.getURL(`assets/icons/${mode}/icon-${sz}.png`);
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${url}`);
+    const blob = await resp.blob();
+    const bitmap = await createImageBitmap(blob);
+    const canvas = new OffscreenCanvas(sz, sz);
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, sz, sz);
+    ctx.drawImage(bitmap, 0, 0, sz, sz);
+    bitmap.close();
+    imageData[sz] = ctx.getImageData(0, 0, sz, sz);
+  }
+  return imageData;
+}
+
+async function applyToolbarIcon(resolvedMode) {
+  const mode = resolvedMode === "light" ? "light" : "dark";
+  try {
+    await chrome.action.setIcon({ path: EXTENSION_ICON_SETS[mode] });
+  } catch (pathErr) {
+    console.warn("[IUH Background] setIcon(path) lỗi, chuyển sang fallback imageData:", pathErr);
+    try {
+      const imageData = await loadIconImageData(mode);
+      await chrome.action.setIcon({ imageData });
+    } catch (fallbackErr) {
+      console.warn("[IUH Background] setIcon(imageData) cũng thất bại:", fallbackErr);
+    }
+  }
+}
+
+async function syncExtensionThemeIcon(options = {}) {
+  try {
+    const syncData = await chrome.storage.sync.get(["uiTheme"]);
+    const pref =
+      options.pref ||
+      (syncData.uiTheme === "light" || syncData.uiTheme === "dark"
+        ? syncData.uiTheme
+        : "system");
+
+    if (pref === "light" || pref === "dark") {
+      await applyToolbarIcon(pref);
+      // Đóng offscreen document để tiết kiệm 100% RAM khi người dùng khóa theme cố định
+      await closeThemeWatcherOffscreen();
+      return;
+    }
+
+    // Chế độ "system" (Tự động theo Chrome/OS)
+    if (typeof options.systemIsDark === "boolean") {
+      await chrome.storage.local.set({ iuh_last_system_is_dark: options.systemIsDark });
+      await applyToolbarIcon(options.systemIsDark ? "dark" : "light");
+    } else {
+      const localData = await chrome.storage.local.get(["iuh_last_system_is_dark"]);
+      if (typeof localData.iuh_last_system_is_dark === "boolean") {
+        await applyToolbarIcon(localData.iuh_last_system_is_dark ? "dark" : "light");
+      }
+    }
+
+    const hadDoc = await hasThemeWatcherOffscreen();
+    await ensureThemeWatcherOffscreen();
+    // Nếu offscreen đã mở sẵn từ trước và chưa có systemIsDark mới, hỏi lại trạng thái hiện tại
+    if (hadDoc && typeof options.systemIsDark !== "boolean") {
+      try {
+        const res = await chrome.runtime.sendMessage({ action: "querySystemTheme" });
+        if (res && typeof res.isDark === "boolean") {
+          await chrome.storage.local.set({ iuh_last_system_is_dark: res.isDark });
+          await applyToolbarIcon(res.isDark ? "dark" : "light");
+        }
+      } catch (_) {}
+    }
+  } catch (err) {
+    console.warn("[IUH Background] Lỗi đồng bộ icon theo theme:", err);
+  }
+}
+
+syncExtensionThemeIcon();
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === "sync" && changes.uiTheme) {
+    syncExtensionThemeIcon({ pref: changes.uiTheme.newValue || "system" });
+  }
+});
 
 // ==============================================================================
 // 0. DỌN DẸP RÁC (ORPHANED STATES) & ĐẢM BẢO HEARTBEAT ALARM
@@ -72,6 +233,7 @@ function armSyncTabWatchdog(tabId) {
 // Chạy khi Extension được cài mới hoặc cập nhật
 chrome.runtime.onInstalled.addListener(() => {
   ensureDkhpHeaderRules();
+  syncExtensionThemeIcon();
   // Cứ mỗi 60 phút hệ thống sẽ thức dậy kiểm tra 1 lần xem đã quá 7 ngày chưa
   chrome.alarms.create("weeklyClientSyncCheck", { periodInMinutes: 60 });
   // Giữ phiên (Heartbeat) định kỳ mỗi 3 phút qua Alarm để chống Chrome throttle background tab
@@ -85,6 +247,7 @@ chrome.runtime.onInstalled.addListener(() => {
 // Chạy mỗi khi người dùng mở lại Google Chrome
 chrome.runtime.onStartup.addListener(() => {
   ensureDkhpHeaderRules();
+  syncExtensionThemeIcon();
   chrome.alarms.get("weeklyClientSyncCheck", (existing) => {
     if (!existing) {
       chrome.alarms.create("weeklyClientSyncCheck", { periodInMinutes: 60 });
@@ -184,6 +347,34 @@ function executePeriodicSync() {
 // 2. BỘ LẮNG NGHE TIN NHẮN TỪ DASHBOARD (ĐIỀU KHIỂN & AUTOMATION)
 // ==============================================================================
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  // ---------------------------------------------------------
+  // [MODULE 0: THEME & AUTO-ICON] ĐỒNG BỘ ICON A1 <-> A3
+  // ---------------------------------------------------------
+  if (request.action === "systemThemeChanged") {
+    syncExtensionThemeIcon({ systemIsDark: Boolean(request.isDark) });
+    return;
+  }
+
+  if (request.action === "setUiTheme") {
+    const nextPref =
+      request.theme === "light" || request.theme === "dark"
+        ? request.theme
+        : "system";
+    chrome.storage.sync.set({ uiTheme: nextPref }, () => {
+      syncExtensionThemeIcon({
+        pref: nextPref,
+        systemIsDark:
+          typeof request.systemIsDark === "boolean"
+            ? request.systemIsDark
+            : undefined,
+      });
+      try {
+        sendResponse({ ok: true, theme: nextPref });
+      } catch (_) {}
+    });
+    return true;
+  }
+
   // ---------------------------------------------------------
   // [MODULE 1: LỊCH HỌC] ĐÓNG GHOST TAB (Tự động & Thủ công)
   // ---------------------------------------------------------
@@ -310,13 +501,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       "[IUH Background] 🔑 Kích hoạt Ghost Tab khôi phục Session đăng nhập.",
     );
 
-    // Lưu lại ID của tab Dashboard ra lệnh để lát nữa tự động quay về (Focus)
-    const dashboardTabId = sender.tab ? sender.tab.id : null;
-
     chrome.tabs.create(
       {
         url: "https://sv.iuh.edu.vn/ket-qua-hoc-tap.html?auto_sync_mode=1",
-        active: true, // 🚨 CHỐT HẠ: Bắt buộc mở nổi tab lên để CPU không bị bóp hiệu năng giải AI Captcha
+        active: false, // CHẠY NGẦM: Mở tab ẩn ở nền, không cướp focus khỏi tab hiện tại
         pinned: true,
       },
       (tab) => {
@@ -345,11 +533,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             try {
               sendResponse({ success: ok });
             } catch (_) {}
-            if (dashboardTabId) {
-              chrome.tabs.update(dashboardTabId, { active: true }, () => {
-                const err = chrome.runtime.lastError;
-              });
-            }
           };
 
           if (shouldCloseTab) {
@@ -409,7 +592,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 chrome.action.onClicked.addListener((tab) => {
   // Mở trang SPA Dashboard mới thay vì trang options cũ và đặt mức zoom mặc định 75%
   chrome.tabs.create(
-    { url: chrome.runtime.getURL("dashboard/portal.html") },
+    { url: chrome.runtime.getURL("src/dashboard/portal.html") },
     (newTab) => {
       if (newTab && newTab.id) {
         chrome.tabs.setZoom(newTab.id, 0.75);
