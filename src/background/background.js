@@ -401,7 +401,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 chrome.action.onClicked.addListener((tab) => {
   // Mở trang SPA Dashboard mới thay vì trang options cũ và đặt mức zoom mặc định 75%
   chrome.tabs.create(
-    { url: chrome.runtime.getURL("dashboard/portal.html") },
+    { url: chrome.runtime.getURL("src/dashboard/portal.html") },
     (newTab) => {
       if (newTab && newTab.id) {
         chrome.tabs.setZoom(newTab.id, 0.75);

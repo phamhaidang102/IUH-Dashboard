@@ -288,7 +288,7 @@
       const extBaseUrl =
         document.documentElement.getAttribute("data-iuh-ext-url");
       if (!extBaseUrl) return;
-      iuhModel = await tf.loadLayersModel(extBaseUrl + "tfjs_model/model.json");
+      iuhModel = await tf.loadLayersModel(extBaseUrl + "models/tfjs_model/model.json");
     } catch (error) {
       console.error("[IUH Sync] ❌ Lỗi nạp mô hình AI:", error);
     }
