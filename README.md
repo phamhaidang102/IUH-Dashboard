@@ -133,7 +133,7 @@ Dự án phát triển theo mô hình **Single Page Application (SPA)** hiện �
 ---
 
 ### 3️⃣ Hướng dẫn sử dụng Đăng ký học phần & Sniper
-1. Mở trang sinh viên hoặc truy cập Dashboard: `chrome-extension://<EXTENSION_ID>/dashboard/portal.html`.
+1. Mở trang sinh viên hoặc truy cập Dashboard: `chrome-extension://<EXTENSION_ID>/src/dashboard/portal.html`.
 2. Chuyển sang mục **Đăng ký học phần**:
    * **Lập kế hoạch trước giờ G:** Vào tab *Chương trình khung* hoặc *Lịch học dự kiến*, bấm **Quét lớp mở DKHP** để xem sĩ số và thời khóa biểu từng lớp. Bấm **Ghim vào lịch dự kiến** để xếp TKB và kiểm tra trùng lịch.
    * **Đăng ký tức thời (20:00:00):** Trước giờ mở cổng, mở sẵn tab Dashboard. Khi cổng mở, nhấn nút **🚀 Tự động Đăng ký toàn bộ** để hoàn tất đăng ký trong 1 cú click.
@@ -145,31 +145,37 @@ Dự án phát triển theo mô hình **Single Page Application (SPA)** hiện �
 
 ```text
 IUH-Dashboard/
-├── dashboard/
-│   ├── grade-scraper.js
-│   ├── portal.css
-│   ├── portal.html
-|   ├── grade-scraper.js
-|   ├── dkhp-api.js
-│   └── portal.js
+├── src/
+│   ├── background/
+│   │   ├── background.js   # Service Worker nền tảng Manifest V3
+│   │   └── rules.json      # Quy tắc declarativeNetRequest cho Header Origin/Referer
+│   ├── content/
+│   │   ├── autologin.js    # Tự động hóa đăng nhập và kích hoạt model Captcha
+│   │   ├── bridge.js       # Cầu nối dữ liệu giữa MAIN world và Extension Context
+│   │   ├── content.js      # Content script xử lý Captcha & giao diện sv.iuh.edu.vn
+│   │   ├── dkhp_agent.js   # Content script & First-Party Proxy tại dkhp.iuh.edu.vn
+│   │   └── survey_agent.js # Tác tử tự động giải quyết các biểu mẫu khảo sát đánh giá
+│   ├── dashboard/
+│   │   ├── data-exporter.js # Xuất bảng điểm / CTK / LHP sang Excel & Word
+│   │   ├── dkhp-api.js      # Logic CTK, Smart ĐKHP, Sniper Mode & swap_preview
+│   │   ├── grade-scraper.js # Cào và phân tích kết quả học tập
+│   │   ├── portal.css       # Dark Slate UI Stylesheet
+│   │   ├── portal.html      # Giao diện SPA Dashboard chính
+│   │   └── portal.js        # Logic Lịch học, Giả lập GPA, GAS Sync & Hướng dẫn
+│   └── options/
+│       ├── options.html    # Giao diện trang cấu hình tài khoản và thiết lập tiện ích
+│       └── options.js      # Logic lưu trữ và quản lý cấu hình tiện ích
+├── models/
+│   └── tfjs_model/         # Trọng số mô hình Machine Learning v3 giải mã Captcha IUH
+│       ├── group1-shard1of1.bin
+│       └── model.json
+├── vendor/
+│   └── tf.min.js           # Thư viện TensorFlow.js rút gọn cho môi trường Extension
 ├── GAS/
 │   └── Code.js             # Mã nguồn Google Apps Script đồng bộ dữ liệu với Google Calendar
-├── tfjs_model/             # Trọng số mô hình Machine Learning giải mã Captcha IUH
-│   ├── group1-shard1of3.bin
-│   ├── group1-shard2of3.bin
-│   ├── group1-shard3of3.bin
-│   └── model.json
-├── autologin.js            # Tự động hóa đăng nhập và kích hoạt model Captcha
-├── background.js           # Service Worker nền tảng Manifest V3
-├── bridge.js               # Cầu nối dữ liệu giữa MAIN world và Extension Context
-├── content.js              # Content script chặn render giao diện cũ tại sv.iuh.edu.vn
-├── dkhp_agent.js           # Content script hỗ trợ thao tác tự động tại cổng dkhp.iuh.edu.vn
+├── LICENSE                 # Giấy phép dự án
 ├── manifest.json           # Tệp cấu hình phân quyền và tài nguyên Extension MV3
-├── options.html            # Giao diện trang cấu hình tài khoản và thiết lập tiện ích
-├── options.js              # Logic lưu trữ và quản lý cấu hình tiện ích
-├── README.md               # Tài liệu hướng dẫn sử dụng và giới thiệu dự án
-├── survey_agent.js         # Tác tử tự động giải quyết các biểu mẫu khảo sát đánh giá
-└── tf.min.js               # Thư viện TensorFlow.js rút gọn cho môi trường Extension
+└── README.md               # Tài liệu hướng dẫn sử dụng và giới thiệu dự án
 ```
 
 ---

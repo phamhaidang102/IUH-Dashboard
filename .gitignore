@@ -4,6 +4,10 @@ ignored_files/
 
 # Local DKHP Mock Simulator (Development only)
 mock-dkhp/
+tools/mock-dkhp/
+
+# Chrome Extension local metadata
+_metadata/
 
 # Graphify outputs & cache
 graphify-out/
@@ -17,6 +21,7 @@ archify-out/
 
 # AI Agent Skills, Rules & Lock files
 AGENTS.md
+HANDOFF.md
 .agents/
 .skills/
 skills-lock.json

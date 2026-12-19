@@ -7,7 +7,7 @@
   );
   document.documentElement.setAttribute(
     "data-iuh-model-url",
-    chrome.runtime.getURL("tfjs_model/model.json"),
+    chrome.runtime.getURL("models/tfjs_model/model.json"),
   );
 
   // 1. Đọc cấu hình từ Sync Storage và dán lên web
