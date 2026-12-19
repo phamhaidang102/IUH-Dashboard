@@ -310,13 +310,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       "[IUH Background] 🔑 Kích hoạt Ghost Tab khôi phục Session đăng nhập.",
     );
 
-    // Lưu lại ID của tab Dashboard ra lệnh để lát nữa tự động quay về (Focus)
-    const dashboardTabId = sender.tab ? sender.tab.id : null;
-
     chrome.tabs.create(
       {
         url: "https://sv.iuh.edu.vn/ket-qua-hoc-tap.html?auto_sync_mode=1",
-        active: true, // 🚨 CHỐT HẠ: Bắt buộc mở nổi tab lên để CPU không bị bóp hiệu năng giải AI Captcha
+        active: false, // CHẠY NGẦM: Mở tab ẩn ở nền, không cướp focus khỏi tab hiện tại
         pinned: true,
       },
       (tab) => {
@@ -345,11 +342,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             try {
               sendResponse({ success: ok });
             } catch (_) {}
-            if (dashboardTabId) {
-              chrome.tabs.update(dashboardTabId, { active: true }, () => {
-                const err = chrome.runtime.lastError;
-              });
-            }
           };
 
           if (shouldCloseTab) {
