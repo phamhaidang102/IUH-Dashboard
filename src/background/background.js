@@ -1,5 +1,9 @@
 // background.js
 
+if (typeof importScripts === "function") {
+  importScripts("../shared/lms-parser.js", "../shared/notify-diff.js", "smart-notifier.js");
+}
+
 const SYNC_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000; // 7 ngày
 const GHOST_TAB_WATCHDOG_MS = 90 * 1000; // Thu hồi Ghost Tab lịch học nếu kẹt quá 90s
 const OFFSCREEN_THEME_PATH = "src/offscreen/theme-watcher.html";
@@ -164,6 +168,13 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === "sync" && changes.uiTheme) {
     syncExtensionThemeIcon({ pref: changes.uiTheme.newValue || "system" });
   }
+  if (
+    areaName === "sync" &&
+    (changes.notifyEnabled || changes.notifyInterval || changes.notifySettings) &&
+    typeof ensureSmartNotifyAlarm === "function"
+  ) {
+    ensureSmartNotifyAlarm({ recreate: true });
+  }
 });
 
 // ==============================================================================
@@ -187,12 +198,15 @@ async function ensureDkhpHeaderRules() {
 
 ensureDkhpHeaderRules();
 
-// Đảm bảo alarm Heartbeat luôn tồn tại ngay cả khi service worker thức dậy sau khi ngủ đông
+// Đảm bảo alarm Heartbeat & Smart Notify luôn tồn tại ngay cả khi service worker thức dậy sau khi ngủ đông
 chrome.alarms.get("iuhSessionHeartbeat", (existing) => {
   if (!existing) {
     chrome.alarms.create("iuhSessionHeartbeat", { periodInMinutes: 3 });
   }
 });
+if (typeof ensureSmartNotifyAlarm === "function") {
+  ensureSmartNotifyAlarm();
+}
 
 // Hàm dùng chung để dọn dẹp state tồn đọng từ phiên trước
 function clearZombieStates() {
@@ -238,6 +252,9 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("weeklyClientSyncCheck", { periodInMinutes: 60 });
   // Giữ phiên (Heartbeat) định kỳ mỗi 3 phút qua Alarm để chống Chrome throttle background tab
   chrome.alarms.create("iuhSessionHeartbeat", { periodInMinutes: 3 });
+  if (typeof ensureSmartNotifyAlarm === "function") {
+    ensureSmartNotifyAlarm({ recreate: true });
+  }
   console.log(
     "[IUH Background] ⏱️ Đã khởi tạo bộ hẹn giờ tự động đồng bộ lịch & Heartbeat giữ phiên.",
   );
@@ -258,6 +275,9 @@ chrome.runtime.onStartup.addListener(() => {
       chrome.alarms.create("iuhSessionHeartbeat", { periodInMinutes: 3 });
     }
   });
+  if (typeof ensureSmartNotifyAlarm === "function") {
+    ensureSmartNotifyAlarm();
+  }
   clearZombieStates();
 });
 
@@ -290,8 +310,28 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     executePeriodicSync();
   } else if (alarm.name === "iuhSessionHeartbeat") {
     runBackgroundSessionHeartbeat();
+  } else if (
+    alarm.name === (typeof SMART_NOTIFY_ALARM_NAME !== "undefined" ? SMART_NOTIFY_ALARM_NAME : "iuhSmartNotifyCheck") &&
+    typeof runSmartNotifyCheck === "function"
+  ) {
+    runSmartNotifyCheck({
+      isSyncTabSpawningFn: () => isSyncTabSpawning,
+      enableGhostTabFallback: true,
+    }).catch((err) => {
+      console.warn("[IUH Background] Smart Notify check error:", err);
+    });
   }
 });
+
+if (chrome.notifications && chrome.notifications.onClicked) {
+  chrome.notifications.onClicked.addListener((notificationId) => {
+    if (typeof handleNotificationClick === "function") {
+      handleNotificationClick(notificationId).catch((err) => {
+        console.warn("[IUH Background] Notification click error:", err);
+      });
+    }
+  });
+}
 
 function executePeriodicSync() {
   chrome.storage.sync.get(["lastSyncTime", "autoSyncEnabled", "webAppUrl"], (data) => {
@@ -372,6 +412,54 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         sendResponse({ ok: true, theme: nextPref });
       } catch (_) {}
     });
+    return true;
+  }
+
+  // ---------------------------------------------------------
+  // [MODULE 0B: SMART NOTIFICATIONS (R5)]
+  // ---------------------------------------------------------
+  if (request.action === "runSmartNotifyCheckNow") {
+    if (typeof runSmartNotifyCheck !== "function") {
+      sendResponse({ ok: false, error: "SmartNotifier not loaded" });
+      return false;
+    }
+    runSmartNotifyCheck({
+      force: true,
+      isSyncTabSpawningFn: () => isSyncTabSpawning,
+      enableGhostTabFallback: true,
+    })
+      .then((res) => {
+        try {
+          sendResponse({ ok: true, ...res });
+        } catch (_) {}
+      })
+      .catch((err) => {
+        try {
+          sendResponse({ ok: false, error: err?.message || String(err) });
+        } catch (_) {}
+      });
+    return true;
+  }
+
+  if (request.action === "updateNotifySettings") {
+    if (typeof ensureSmartNotifyAlarm !== "function") {
+      sendResponse({ ok: false, error: "SmartNotifier not loaded" });
+      return false;
+    }
+    ensureSmartNotifyAlarm({
+      settings: request.settings || undefined,
+      recreate: true,
+    })
+      .then((res) => {
+        try {
+          sendResponse({ ok: true, ...res });
+        } catch (_) {}
+      })
+      .catch((err) => {
+        try {
+          sendResponse({ ok: false, error: err?.message || String(err) });
+        } catch (_) {}
+      });
     return true;
   }
 
@@ -590,13 +678,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 // 3. BẮT SỰ KIỆN KHI CLICK VÀO ICON CỦA EXTENSION TRÊN THANH TOOLBAR
 // ==============================================================================
 chrome.action.onClicked.addListener((tab) => {
-  // Mở trang SPA Dashboard mới thay vì trang options cũ và đặt mức zoom mặc định 75%
-  chrome.tabs.create(
-    { url: chrome.runtime.getURL("src/dashboard/portal.html") },
-    (newTab) => {
-      if (newTab && newTab.id) {
-        chrome.tabs.setZoom(newTab.id, 0.75);
-      }
-    },
-  );
+  // Mở trang SPA Dashboard mới thay vì trang options cũ (portal.js sẽ tự đặt zoom 75% sau khi trang nạp xong)
+  chrome.tabs.create({
+    url: chrome.runtime.getURL("src/dashboard/portal.html"),
+  });
 });

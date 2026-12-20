@@ -631,6 +631,116 @@
         </div>
       </div>
 
+      <div class="section">
+        <div class="section-title">🎓 Tự động đăng nhập LMS IUH (lms.iuh.edu.vn)</div>
+        <div class="toggle-row">
+          <span style="font-size: 14px; font-weight: 500"
+            >Bật tự động đăng nhập Moodle khi mở trang LMS (Mặc định tắt)</span
+          >
+          <label class="switch">
+            <input type="checkbox" id="lmsAutoLoginEnabled" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <span style="font-size: 14px; font-weight: 500"
+            >Dùng chung MSSV &amp; Mật khẩu cổng SV phía trên</span
+          >
+          <label class="switch">
+            <input type="checkbox" id="lmsUseSvCreds" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <label for="lmsUser">Tài khoản LMS riêng (nếu không dùng chung):</label>
+        <input
+          type="text"
+          id="lmsUser"
+          placeholder="Nhập MSSV / tài khoản LMS"
+        />
+
+        <label for="lmsPass">Mật khẩu LMS riêng:</label>
+        <input
+          type="password"
+          id="lmsPass"
+          placeholder="Nhập mật khẩu LMS"
+        />
+      </div>
+
+      <div class="section">
+        <div class="section-title">🔔 Thông báo thông minh chạy ngầm (R5)</div>
+        <div class="toggle-row">
+          <span style="font-size: 14px; font-weight: 500"
+            >Bật kiểm tra &amp; thông báo nền (Chrome Notifications)</span
+          >
+          <label class="switch">
+            <input type="checkbox" id="notifyEnabled" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <label for="notifyInterval">Chu kỳ kiểm tra nền:</label>
+        <select
+          id="notifyInterval"
+          style="
+            width: 100%;
+            padding: 10px;
+            margin-top: 6px;
+            border: 1px solid var(--opt-border);
+            background: var(--opt-bg);
+            color: var(--opt-text);
+            border-radius: 6px;
+            font-size: 14px;
+          "
+        >
+          <option value="15">Mỗi 15 phút</option>
+          <option value="30" selected>Mỗi 30 phút (Khuyên dùng)</option>
+          <option value="60">Mỗi 60 phút</option>
+          <option value="120">Mỗi 2 giờ</option>
+        </select>
+
+        <div class="toggle-row">
+          <span style="font-size: 14px; font-weight: 500"
+            >📊 Thông báo khi có điểm học tập mới</span
+          >
+          <label class="switch">
+            <input type="checkbox" id="notifyNewGrades" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <span style="font-size: 14px; font-weight: 500"
+            >📝 Thông báo khi có lịch thi mới</span
+          >
+          <label class="switch">
+            <input type="checkbox" id="notifyNewExams" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <span style="font-size: 14px; font-weight: 500"
+            >🏫 Thông báo khi thay đổi phòng, GV, tiết học hoặc trực tuyến/tạm ngưng</span
+          >
+          <label class="switch">
+            <input type="checkbox" id="notifyScheduleChanges" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <span style="font-size: 14px; font-weight: 500"
+            >⏰ Nhắc hạn nộp bài tập / Quiz trên LMS (≤ 24h &amp; ≤ 3h)</span
+          >
+          <label class="switch">
+            <input type="checkbox" id="notifyLmsDeadlines" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+
       <div class="btn-container">
         <button id="saveBtn">LƯU TOÀN BỘ CẤU HÌNH</button>
       </div>

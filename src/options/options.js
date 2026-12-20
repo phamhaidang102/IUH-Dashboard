@@ -347,8 +347,28 @@ document.addEventListener("DOMContentLoaded", () => {
   const autoFillToggle = document.getElementById("autoFillInfo");
   const autoCaptchaToggle = document.getElementById("autoCaptcha");
   const autoClickToggle = document.getElementById("autoClickLogin");
+  const lmsAutoLoginToggle = document.getElementById("lmsAutoLoginEnabled");
+  const lmsUseSvToggle = document.getElementById("lmsUseSvCreds");
+  const lmsUserInp = document.getElementById("lmsUser");
+  const lmsPassInp = document.getElementById("lmsPass");
+  const notifyEnabledToggle = document.getElementById("notifyEnabled");
+  const notifyIntervalSelect = document.getElementById("notifyInterval");
+  const notifyGradesToggle = document.getElementById("notifyNewGrades");
+  const notifyExamsToggle = document.getElementById("notifyNewExams");
+  const notifyScheduleToggle = document.getElementById("notifyScheduleChanges");
+  const notifyLmsToggle = document.getElementById("notifyLmsDeadlines");
   const saveBtn = document.getElementById("saveBtn");
   const status = document.getElementById("status");
+
+  function syncLmsCredentialFields() {
+    const useSv = lmsUseSvToggle ? lmsUseSvToggle.checked : true;
+    if (lmsUserInp) lmsUserInp.disabled = useSv;
+    if (lmsPassInp) lmsPassInp.disabled = useSv;
+  }
+
+  if (lmsUseSvToggle) {
+    lmsUseSvToggle.addEventListener("change", syncLmsCredentialFields);
+  }
 
   const STORAGE_COLOR_MAP = {
     "ly-thuyet": "calendarColorDirect",
@@ -367,6 +387,17 @@ document.addEventListener("DOMContentLoaded", () => {
       "autoFillInfo",
       "autoCaptcha",
       "autoClickLogin",
+      "lmsAutoLoginEnabled",
+      "lmsUseSvCreds",
+      "lmsUser",
+      "lmsPass",
+      "notifyEnabled",
+      "notifyInterval",
+      "notifyNewGrades",
+      "notifyNewExams",
+      "notifyScheduleChanges",
+      "notifyLmsDeadlines",
+      "notifySettings",
       "customColors",
       "calendarColorDirect",
       "calendarColorOnline",
@@ -383,6 +414,57 @@ document.addEventListener("DOMContentLoaded", () => {
       autoFillToggle.checked = data.autoFillInfo !== false;
       autoCaptchaToggle.checked = data.autoCaptcha !== false;
       autoClickToggle.checked = data.autoClickLogin !== false;
+
+      if (lmsAutoLoginToggle) {
+        lmsAutoLoginToggle.checked = data.lmsAutoLoginEnabled === true;
+      }
+      if (lmsUseSvToggle) {
+        lmsUseSvToggle.checked = data.lmsUseSvCreds !== false;
+      }
+      if (lmsUserInp && data.lmsUser) lmsUserInp.value = data.lmsUser;
+      if (lmsPassInp && data.lmsPass) lmsPassInp.value = data.lmsPass;
+      syncLmsCredentialFields();
+
+      const ns =
+        data.notifySettings && typeof data.notifySettings === "object"
+          ? data.notifySettings
+          : {};
+      if (notifyEnabledToggle) {
+        notifyEnabledToggle.checked =
+          data.notifyEnabled !== undefined
+            ? data.notifyEnabled !== false
+            : ns.enabled !== false;
+      }
+      if (notifyIntervalSelect) {
+        const iv = Number(
+          data.notifyInterval !== undefined ? data.notifyInterval : ns.intervalMinutes,
+        );
+        notifyIntervalSelect.value = [15, 30, 60, 120].includes(iv) ? String(iv) : "30";
+      }
+      if (notifyGradesToggle) {
+        notifyGradesToggle.checked =
+          data.notifyNewGrades !== undefined
+            ? data.notifyNewGrades !== false
+            : ns.notifyNewGrades !== false;
+      }
+      if (notifyExamsToggle) {
+        notifyExamsToggle.checked =
+          data.notifyNewExams !== undefined
+            ? data.notifyNewExams !== false
+            : ns.notifyNewExams !== false;
+      }
+      if (notifyScheduleToggle) {
+        notifyScheduleToggle.checked =
+          data.notifyScheduleChanges !== undefined
+            ? data.notifyScheduleChanges !== false
+            : ns.notifyScheduleChanges !== false;
+      }
+      if (notifyLmsToggle) {
+        notifyLmsToggle.checked =
+          data.notifyLmsDeadlines !== undefined
+            ? data.notifyLmsDeadlines !== false
+            : ns.notifyLmsDeadlines !== false;
+      }
 
       // Load saved hex colors (đồng bộ cả customColors lẫn calendarColor* từ portal.js)
       const saved = data.customColors || {};
@@ -423,6 +505,17 @@ document.addEventListener("DOMContentLoaded", () => {
       portalColorFields[STORAGE_COLOR_MAP[key]] = validHex;
     });
 
+    const notifyIntervalNum = Number(notifyIntervalSelect?.value || 30) || 30;
+    const notifySettingsObj = {
+      enabled: notifyEnabledToggle ? notifyEnabledToggle.checked : true,
+      intervalMinutes: notifyIntervalNum,
+      notifyNewGrades: notifyGradesToggle ? notifyGradesToggle.checked : true,
+      notifyNewExams: notifyExamsToggle ? notifyExamsToggle.checked : true,
+      notifyScheduleChanges: notifyScheduleToggle ? notifyScheduleToggle.checked : true,
+      notifyLmsDeadlines: notifyLmsToggle ? notifyLmsToggle.checked : true,
+      lmsRemindHours: [24, 3],
+    };
+
     chrome.storage.sync.set(
       {
         webAppUrl: url,
@@ -432,10 +525,30 @@ document.addEventListener("DOMContentLoaded", () => {
         autoFillInfo: autoFillToggle.checked,
         autoCaptcha: autoCaptchaToggle.checked,
         autoClickLogin: autoClickToggle.checked,
+        lmsAutoLoginEnabled: lmsAutoLoginToggle ? lmsAutoLoginToggle.checked : false,
+        lmsUseSvCreds: lmsUseSvToggle ? lmsUseSvToggle.checked : true,
+        lmsUser: lmsUserInp ? lmsUserInp.value.trim() : "",
+        lmsPass: lmsPassInp ? lmsPassInp.value : "",
+        notifyEnabled: notifySettingsObj.enabled,
+        notifyInterval: notifySettingsObj.intervalMinutes,
+        notifyNewGrades: notifySettingsObj.notifyNewGrades,
+        notifyNewExams: notifySettingsObj.notifyNewExams,
+        notifyScheduleChanges: notifySettingsObj.notifyScheduleChanges,
+        notifyLmsDeadlines: notifySettingsObj.notifyLmsDeadlines,
+        notifySettings: notifySettingsObj,
         customColors: customColorsObj,
         ...portalColorFields,
       },
       () => {
+        try {
+          chrome.runtime.sendMessage(
+            { action: "updateNotifySettings", settings: notifySettingsObj },
+            () => {
+              const ignoreErr = chrome.runtime.lastError;
+            },
+          );
+        } catch (_) {}
+
         status.style.color = "#0f9d58";
         status.textContent = url
           ? "🚀 Hệ thống ghi nhận: Đã cập nhật và lưu cấu hình thành công!"

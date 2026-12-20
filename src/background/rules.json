@@ -28,5 +28,35 @@
       "urlFilter": "||sv.iuh.edu.vn/",
       "resourceTypes": ["xmlhttprequest"]
     }
+  },
+  {
+    "id": 3,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        { "header": "Origin", "operation": "set", "value": "https://lms.iuh.edu.vn" },
+        { "header": "Referer", "operation": "set", "value": "https://lms.iuh.edu.vn/my/" }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||lms.iuh.edu.vn/",
+      "resourceTypes": ["xmlhttprequest"]
+    }
+  },
+  {
+    "id": 4,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        { "header": "Origin", "operation": "set", "value": "https://doantn.iuh.edu.vn" },
+        { "header": "Referer", "operation": "set", "value": "https://doantn.iuh.edu.vn/doanvien.html" }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||doantn.iuh.edu.vn/",
+      "resourceTypes": ["xmlhttprequest"]
+    }
   }
 ]

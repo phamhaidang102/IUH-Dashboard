@@ -975,14 +975,285 @@
       });
     }
 
+  function expFormatSemesterDisplayName(name) {
+    const s = String(name || "").trim();
+    const hk = s.match(/(?:HK|Học\s*kỳ)\s*(\d+)/i);
+    const yr = s.match(/(\d{4})\s*[-–]\s*(\d{4})/);
+    if (yr && hk) return `${yr[1]} - ${yr[2]} · Kỳ ${hk[1]}`;
+    if (yr) {
+      const rest = s
+        .replace(/\(\s*\d{4}\s*[-–]\s*\d{4}\s*\)/g, "")
+        .replace(/\d{4}\s*[-–]\s*\d{4}/g, "")
+        .trim();
+      return rest ? `${yr[1]} - ${yr[2]} · ${rest}` : `${yr[1]} - ${yr[2]}`;
+    }
+    if (hk) return `Kỳ ${hk[1]}`;
+    return s;
+  }
+
+  function expShortSemesterLabel(name) {
+    const s = String(name || "").trim();
+    const hk = s.match(/(?:HK|Học\s*kỳ)\s*(\d+)/i);
+    const yr = s.match(/(\d{4})\s*[-–]\s*(\d{4})/);
+    if (yr && hk) return `${yr[1].slice(2)}-${yr[2].slice(2)} · K${hk[1]}`;
+    if (yr) return `${yr[1]}-${yr[2]}`;
+    return s.length > 16 ? `${s.slice(0, 15)}…` : s;
+  }
+
+  function buildYearlyGpaRows(semesterReports) {
+    const valid = (semesterReports || []).filter(
+      (s) => s.hasFinalGrades && s.semGpaTC > 0 && !isNaN(parseFloat(s.sGpa4)),
+    );
+    if (valid.length === 0) return [];
+
+    const order = [];
+    const map = {};
+    valid.forEach((s) => {
+      const m = String(s.semesterName || "").match(/(\d{4})\s*[-–]\s*(\d{4})/);
+      const yearKey = m ? `${m[1]} - ${m[2]}` : s.semesterName || "Khác";
+      if (!map[yearKey]) {
+        order.push(yearKey);
+        map[yearKey] = {
+          year: yearKey,
+          semCount: 0,
+          totalTC: 0,
+          passedTC: 0,
+          gpaTC: 0,
+          sum10: 0,
+          sum4: 0,
+          lastCum10: s.cGpa10,
+          lastCum4: s.cGpa4,
+          lastCumXl: s.cXl,
+        };
+      }
+      const b = map[yearKey];
+      b.semCount += 1;
+      b.totalTC += Number(s.semTotalTC || 0);
+      b.passedTC += Number(s.semPassedTC || 0);
+      b.gpaTC += Number(s.semGpaTC || 0);
+      b.sum10 += parseFloat(s.sGpa10) * Number(s.semGpaTC || 0);
+      b.sum4 += parseFloat(s.sGpa4) * Number(s.semGpaTC || 0);
+      b.lastCum10 = s.cGpa10;
+      b.lastCum4 = s.cGpa4;
+      b.lastCumXl = s.cXl;
+    });
+
+    return order.map((yr) => {
+      const b = map[yr];
+      const y10 = b.gpaTC > 0 ? (Math.round((b.sum10 / b.gpaTC) * 100) / 100).toFixed(2) : "—";
+      const y4 = b.gpaTC > 0 ? (Math.round((b.sum4 / b.gpaTC) * 100) / 100).toFixed(2) : "—";
+      const yXl =
+        y4 !== "—" && typeof getXepLoaiHocLuc === "function"
+          ? getXepLoaiHocLuc(parseFloat(y4))
+          : "—";
+      return {
+        year: yr,
+        semCount: b.semCount,
+        totalTC: b.totalTC,
+        passedTC: b.passedTC,
+        gpaTC: b.gpaTC,
+        yGpa10: y10,
+        yGpa4: y4,
+        yXl,
+        cGpa10: b.lastCum10 || "—",
+        cGpa4: b.lastCum4 || "—",
+        cXl: b.lastCumXl || "—",
+      };
+    });
+  }
+
+  function renderGpaChartToPngDataUrl(semesterReports, scale = "4") {
+    try {
+      if (typeof document === "undefined") return "";
+      const valid = (semesterReports || []).filter(
+        (s) =>
+          s.hasFinalGrades &&
+          s.semGpaTC > 0 &&
+          !isNaN(parseFloat(scale === "4" ? s.sGpa4 : s.sGpa10)) &&
+          !isNaN(parseFloat(scale === "4" ? s.cGpa4 : s.cGpa10)),
+      );
+      if (valid.length === 0) return "";
+
+      const is4 = scale === "4";
+      const W = 760;
+      const H = 290;
+      const dpr = 2;
+      const canvas = document.createElement("canvas");
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return "";
+      ctx.scale(dpr, dpr);
+
+      // Nền trắng sắc nét cho cả Word (.doc) & Preview
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
+
+      // Tiêu đề & chú thích
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 13px 'Segoe UI', Arial, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(
+        is4 ? "Biến động GPA (Hệ 4) qua các học kỳ" : "Biến động GPA (Hệ 10) qua các học kỳ",
+        18,
+        24,
+      );
+
+      // Legend bên phải
+      ctx.font = "600 11px 'Segoe UI', Arial, sans-serif";
+      ctx.fillStyle = "#2563eb";
+      ctx.fillRect(W - 220, 14, 14, 3);
+      ctx.fillStyle = "#334155";
+      ctx.fillText("GPA Học kỳ", W - 200, 19);
+
+      ctx.fillStyle = "#d97706";
+      ctx.fillRect(W - 115, 14, 14, 3);
+      ctx.fillStyle = "#334155";
+      ctx.fillText("GPA Tích lũy", W - 95, 19);
+
+      const padL = 46;
+      const padR = 26;
+      const padT = 42;
+      const padB = 46;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const maxVal = is4 ? 4.0 : 10.0;
+      const ticks = is4 ? [0, 1.0, 2.0, 2.5, 3.2, 3.6, 4.0] : [0, 4.0, 5.5, 7.0, 8.5, 10.0];
+
+      const xAt = (idx) =>
+        valid.length === 1 ? padL + plotW / 2 : padL + (idx / (valid.length - 1)) * plotW;
+      const yAt = (val) => padT + plotH - (Math.max(0, Math.min(maxVal, val)) / maxVal) * plotH;
+
+      // Đường lưới ngang & nhãn trục Y
+      ctx.font = "11px 'Segoe UI', Arial, sans-serif";
+      ctx.textAlign = "right";
+      ticks.forEach((t) => {
+        const y = yAt(t);
+        ctx.beginPath();
+        ctx.strokeStyle = (is4 && (t === 3.2 || t === 3.6 || t === 2.5)) ? "#cbd5e1" : "#f1f5f9";
+        ctx.lineWidth = 1;
+        ctx.moveTo(padL, y);
+        ctx.lineTo(W - padR, y);
+        ctx.stroke();
+
+        ctx.fillStyle = "#64748b";
+        ctx.fillText(t.toFixed(1), padL - 7, y + 4);
+      });
+
+      const termVals = valid.map((s) => parseFloat(is4 ? s.sGpa4 : s.sGpa10));
+      const cumVals = valid.map((s) => parseFloat(is4 ? s.cGpa4 : s.cGpa10));
+
+      // Đường GPA Học kỳ (Xanh dương)
+      if (valid.length > 1) {
+        ctx.beginPath();
+        ctx.strokeStyle = "#2563eb";
+        ctx.lineWidth = 2.4;
+        termVals.forEach((v, i) => {
+          const x = xAt(i);
+          const y = yAt(v);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+
+        // Đường GPA Tích lũy (Cam)
+        ctx.beginPath();
+        ctx.strokeStyle = "#d97706";
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([6, 4]);
+        cumVals.forEach((v, i) => {
+          const x = xAt(i);
+          const y = yAt(v);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Chấm điểm + nhãn giá trị + nhãn trục X
+      ctx.textAlign = "center";
+      valid.forEach((s, i) => {
+        const x = xAt(i);
+        const ty = yAt(termVals[i]);
+        const cy = yAt(cumVals[i]);
+
+        // Dot Term
+        ctx.beginPath();
+        ctx.fillStyle = "#2563eb";
+        ctx.arc(x, ty, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Dot Cum
+        ctx.beginPath();
+        ctx.fillStyle = "#d97706";
+        ctx.arc(x, cy, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Value labels (chống chồng chữ)
+        const tooClose = Math.abs(ty - cy) < 16;
+        const tLabelY = tooClose ? (ty <= cy ? ty - 9 : ty + 14) : ty - 9;
+        const cLabelY = tooClose ? (cy < ty ? cy - 9 : cy + 14) : cy + 14;
+
+        ctx.font = "bold 10.5px 'Segoe UI', Arial, sans-serif";
+        ctx.fillStyle = "#1d4ed8";
+        ctx.fillText(termVals[i].toFixed(2), x, tLabelY);
+
+        ctx.fillStyle = "#b45309";
+        ctx.fillText(cumVals[i].toFixed(2), x, cLabelY);
+
+        // X-axis label
+        ctx.font = "10px 'Segoe UI', Arial, sans-serif";
+        ctx.fillStyle = "#475569";
+        ctx.fillText(expShortSemesterLabel(s.semesterName), x, H - 16);
+      });
+
+      return canvas.toDataURL("image/png");
+    } catch (err) {
+      return "";
+    }
+  }
+
     // 2. SHEET / MỤC 2: KẾT QUẢ HỌC TẬP CHI TIẾT (TÁCH RIÊNG BẢNG TỔNG KẾT & TỪNG HỌC KỲ)
     if (includeGrades) {
       const gradeBlocks = [];
 
       if (gradeAnalysis.semesterReports.length > 0) {
+        const chartImg4 = renderGpaChartToPngDataUrl(gradeAnalysis.semesterReports, "4");
+        const chartImg10 = renderGpaChartToPngDataUrl(gradeAnalysis.semesterReports, "10");
+        const chartItems = [];
+        if (chartImg4) {
+          chartItems.push({
+            caption: "Biểu đồ GPA Hệ 4 (Học kỳ & Tích lũy)",
+            dataUrl: chartImg4,
+          });
+        }
+        if (chartImg10) {
+          chartItems.push({
+            caption: "Biểu đồ GPA Hệ 10 (Học kỳ & Tích lũy)",
+            dataUrl: chartImg10,
+          });
+        }
+        if (chartItems.length > 0) {
+          gradeBlocks.push({
+            type: "chart",
+            title: "2.0. Biểu đồ biến động GPA qua các học kỳ",
+            charts: chartItems,
+          });
+        }
+
         gradeBlocks.push({
           type: "table",
-          title: "2.0. Tổng kết Điểm trung bình theo từng Học kỳ",
+          title: "2.1. Tổng kết Điểm trung bình theo từng Học kỳ",
           columns: [
             "STT",
             "Học kỳ",
@@ -998,7 +1269,7 @@
           ],
           rows: gradeAnalysis.semesterReports.map((sem, idx) => [
             idx + 1,
-            sem.semesterName,
+            expFormatSemesterDisplayName(sem.semesterName),
             sem.totalSubjects,
             sem.semTotalTC,
             sem.semPassedTC,
@@ -1013,6 +1284,41 @@
             sem.hasFinalGrades ? "normal" : "info",
           ),
         });
+
+        const yearlyRows = buildYearlyGpaRows(gradeAnalysis.semesterReports);
+        if (yearlyRows.length > 0) {
+          gradeBlocks.push({
+            type: "table",
+            title: "2.2. Tổng kết Biến động GPA theo từng Năm học",
+            columns: [
+              "STT",
+              "Năm học",
+              "Số HK",
+              "TC đăng ký",
+              "TC đạt",
+              "TB Năm (Hệ 10)",
+              "TB Năm (Hệ 4)",
+              "Xếp loại Năm",
+              "Tích lũy cuối năm (Hệ 10)",
+              "Tích lũy cuối năm (Hệ 4)",
+              "Xếp loại Tích lũy",
+            ],
+            rows: yearlyRows.map((yr, idx) => [
+              idx + 1,
+              yr.year,
+              yr.semCount,
+              yr.totalTC,
+              yr.passedTC,
+              yr.yGpa10,
+              yr.yGpa4,
+              yr.yXl,
+              yr.cGpa10,
+              yr.cGpa4,
+              yr.cXl,
+            ]),
+            rowStyles: yearlyRows.map(() => "normal"),
+          });
+        }
 
         gradeAnalysis.semesterReports.forEach((sem, semIdx) => {
           const semRows = [];
@@ -1048,13 +1354,14 @@
             semRowStyles.push(rowStyle);
           });
 
+          const displaySemName = expFormatSemesterDisplayName(sem.semesterName);
           const footerText = sem.hasFinalGrades
-            ? `Tổng kết ${sem.semesterName}: Đạt ${sem.semPassedTC}/${sem.semTotalTC} TC  •  TB Học kỳ: ${sem.sGpa10} (Hệ 10) / ${sem.sGpa4} (Hệ 4 — ${sem.sXl})  •  TB Tích lũy: ${sem.cGpa10} (Hệ 10) / ${sem.cGpa4} (Hệ 4 — ${sem.cXl})`
-            : `Tổng kết ${sem.semesterName}: ${sem.totalSubjects} môn (${sem.semTotalTC} TC) — Chưa có điểm tổng kết  •  TB Tích lũy hiện tại: ${sem.cGpa10} (Hệ 10) / ${sem.cGpa4} (Hệ 4 — ${sem.cXl})`;
+            ? `Tổng kết ${displaySemName}: Đạt ${sem.semPassedTC}/${sem.semTotalTC} TC  •  TB Học kỳ: ${sem.sGpa10} (Hệ 10) / ${sem.sGpa4} (Hệ 4 — ${sem.sXl})  •  TB Tích lũy: ${sem.cGpa10} (Hệ 10) / ${sem.cGpa4} (Hệ 4 — ${sem.cXl})`
+            : `Tổng kết ${displaySemName}: ${sem.totalSubjects} môn (${sem.semTotalTC} TC) — Chưa có điểm tổng kết  •  TB Tích lũy hiện tại: ${sem.cGpa10} (Hệ 10) / ${sem.cGpa4} (Hệ 4 — ${sem.cXl})`;
 
           gradeBlocks.push({
             type: "table",
-            title: `2.${semIdx + 1}. ${sem.semesterName} (${sem.totalSubjects} môn — ${sem.semTotalTC} TC)`,
+            title: `2.${semIdx + 1}. ${displaySemName} (${sem.totalSubjects} môn — ${sem.semTotalTC} TC)`,
             columns: [
               "STT",
               "Mã HP",
@@ -1511,6 +1818,7 @@
     pushBlankRow();
 
     section.blocks.forEach((block) => {
+      if (block.type === "chart") return;
       pushRow([block.title], 3, true);
       if (block.type === "kv") {
         pushRow(["Hạng mục", "Giá trị / Chi tiết"], 2, false);
@@ -1692,6 +2000,21 @@
       .map((sec, sIdx) => {
         const blocksHtml = sec.blocks
           .map((block) => {
+            if (block.type === "chart") {
+              const imgsHtml = (block.charts || [])
+                .map(
+                  (ch) => `
+                  <div class="exp-chart-figure" style="margin:8px 0 14px; text-align:center;">
+                    <img src="${ch.dataUrl}" alt="${expEscapeHtml(ch.caption)}" style="max-width:100%; height:auto; border:1px solid #cbd5e1; border-radius:6px;" />
+                    <div style="font-size:11px; color:#475569; margin-top:4px; font-style:italic;">${expEscapeHtml(ch.caption)}</div>
+                  </div>`,
+                )
+                .join("");
+              return `
+                <h3 style="margin:14px 0 6px; font-size:13px; color:#1e40af;">${expEscapeHtml(block.title)}</h3>
+                <div class="exp-chart-grid">${imgsHtml}</div>`;
+            }
+
             if (block.type === "kv") {
               const trs = block.rows
                 .map(
@@ -1923,6 +2246,21 @@
     const activeSection = sections.find((s) => s.id === _activePreviewSheetId) || sections[0];
     const blocksHtml = activeSection.blocks
       .map((block) => {
+        if (block.type === "chart") {
+          const imgsHtml = (block.charts || [])
+            .map(
+              (ch) => `
+              <figure class="exp-chart-figure">
+                <img src="${ch.dataUrl}" alt="${expEscapeHtml(ch.caption)}" class="exp-chart-img" />
+                <figcaption>${expEscapeHtml(ch.caption)}</figcaption>
+              </figure>`,
+            )
+            .join("");
+          return `
+            <div class="exp-sheet-block-title">${expEscapeHtml(block.title)}</div>
+            <div class="exp-chart-grid">${imgsHtml}</div>`;
+        }
+
         if (block.type === "kv") {
           const rowsHtml = block.rows
             .map(

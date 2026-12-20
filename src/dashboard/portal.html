@@ -214,6 +214,8 @@
           <a href="#" id="nav-survey">📝 Khảo sát tự động</a>
           <a href="#" id="nav-ctk">🗂️ Chương trình khung</a>
           <a href="#" id="nav-lhp">📅 Lịch học dự kiến</a>
+          <a href="#" id="nav-lms">🎓 LMS &amp; Deadline</a>
+          <a href="#" id="nav-drl">🏅 Điểm rèn luyện</a>
         </nav>
 
         <div
@@ -278,12 +280,32 @@
                 </div>
               </div>
             </div>
-            <div class="stat-card">
-              <h3>GPA (Hệ 10)</h3>
+            <div class="stat-card gpa-stat-card">
+              <div class="gpa-card-header">
+                <h3>GPA (Hệ 10)</h3>
+                <button
+                  type="button"
+                  id="btn-open-gpa-chart-10"
+                  class="gpa-chart-btn"
+                  title="Xem biểu đồ biến động GPA Hệ 10 qua các học kỳ / năm học"
+                >
+                  📈 Biểu đồ
+                </button>
+              </div>
               <p class="stat-value text-green" id="val-gpa-10">--</p>
             </div>
-            <div class="stat-card">
-              <h3>GPA (Hệ 4)</h3>
+            <div class="stat-card gpa-stat-card">
+              <div class="gpa-card-header">
+                <h3>GPA (Hệ 4)</h3>
+                <button
+                  type="button"
+                  id="btn-open-gpa-chart-4"
+                  class="gpa-chart-btn"
+                  title="Xem biểu đồ biến động GPA Hệ 4 qua các học kỳ / năm học"
+                >
+                  📈 Biểu đồ
+                </button>
+              </div>
               <p class="stat-value text-orange" id="val-gpa-4">--</p>
             </div>
             <div class="stat-card reg-card grad-target-card" id="reg-panel">
@@ -291,6 +313,7 @@
                 <h3>🎯 Mục tiêu xếp loại tốt nghiệp</h3>
                 <div class="grad-target-meta" id="grad-target-meta">
                   <span id="grad-target-source-badge" class="grad-source-badge">Đang tính...</span>
+                  <span id="grad-enrolled-badge" class="grad-enrolled-badge" style="display: none;"></span>
                   <button
                     type="button"
                     id="btn-sync-ctk-from-grades"
@@ -299,6 +322,14 @@
                     style="display: none;"
                   >
                     🔄 Tải CTK
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-open-improve-view"
+                    class="lhp-mini-btn grad-improve-btn"
+                    title="Xem chi tiết các môn có thể học cải thiện và mô phỏng GPA"
+                  >
+                    ✨ Cải thiện điểm
                   </button>
                 </div>
               </div>
@@ -362,6 +393,261 @@
               <span>Cuối bảng</span>
             </button>
           </section>
+        </div>
+
+        <!-- ============================================================ -->
+        <!--  SUB-VIEW: ĐỀ XUẤT HỌC CẢI THIỆN MÔN HỌC                     -->
+        <!-- ============================================================ -->
+        <div id="tab-content-improve" class="tab-pane subview-pane" style="display: none">
+          <header class="topbar subview-topbar">
+            <div class="subview-title-group">
+              <button type="button" id="btn-back-from-improve" class="btn-secondary subview-back-btn">
+                ← Quay lại Bảng điểm
+              </button>
+              <div>
+                <h1>✨ Đề Xuất Học Cải Thiện Môn Học</h1>
+                <p class="subtitle text-muted font-medium">
+                  Phân tích các môn đã học có thể cải thiện điểm và mô phỏng mức tăng GPA theo Chương trình khung.
+                </p>
+              </div>
+            </div>
+            <div class="subview-header-actions">
+              <button type="button" id="btn-improve-auto-pick" class="btn-primary">
+                ✨ Chọn theo đề xuất tối ưu
+              </button>
+              <button type="button" id="btn-improve-clear-pick" class="btn-secondary">
+                ↺ Bỏ chọn tất cả
+              </button>
+            </div>
+          </header>
+
+          <section class="improve-kpi-grid" id="improve-kpi-grid">
+            <div class="improve-kpi-card">
+              <span class="improve-kpi-label">GPA hiện tại (Hệ 4)</span>
+              <strong class="improve-kpi-val" id="imp-kpi-cur-gpa">--</strong>
+              <span class="improve-kpi-sub" id="imp-kpi-cur-rank">--</span>
+            </div>
+            <div class="improve-kpi-card is-highlight">
+              <span class="improve-kpi-label">GPA dự kiến sau cải thiện</span>
+              <strong class="improve-kpi-val text-green" id="imp-kpi-sim-gpa">--</strong>
+              <span class="improve-kpi-sub" id="imp-kpi-sim-delta">Chưa chọn môn nào</span>
+            </div>
+            <div class="improve-kpi-card">
+              <span class="improve-kpi-label">Môn chọn cải thiện</span>
+              <strong class="improve-kpi-val text-blue" id="imp-kpi-selected-count">0 môn (0 TC)</strong>
+              <span class="improve-kpi-sub" id="imp-kpi-ctk-rem">--</span>
+            </div>
+            <div class="improve-kpi-card">
+              <span class="improve-kpi-label">Đánh giá mục tiêu</span>
+              <strong class="improve-kpi-val" id="imp-kpi-target-status">--</strong>
+              <span class="improve-kpi-sub" id="imp-kpi-target-detail">--</span>
+            </div>
+          </section>
+
+          <section class="subview-controls-bar">
+            <div class="subview-control-group">
+              <label for="imp-target-tier">Mục tiêu xếp loại:</label>
+              <select id="imp-target-tier" class="subview-select">
+                <option value="3.6">Xuất sắc (GPA ≥ 3.60)</option>
+                <option value="3.2">Giỏi (GPA ≥ 3.20)</option>
+                <option value="2.5">Khá (GPA ≥ 2.50)</option>
+                <option value="2.0">Trung bình (GPA ≥ 2.00)</option>
+              </select>
+            </div>
+            <div class="subview-control-group">
+              <label for="imp-target-grade">Điểm cải thiện giả định:</label>
+              <select id="imp-target-grade" class="subview-select">
+                <option value="4.0">A+ (4.0)</option>
+                <option value="3.8" selected>A (3.8)</option>
+                <option value="3.5">B+ (3.5)</option>
+              </select>
+            </div>
+            <div class="subview-control-group">
+              <label for="imp-filter-grade">Lọc điểm hiện tại:</label>
+              <select id="imp-filter-grade" class="subview-select">
+                <option value="all">Tất cả môn có thể cải thiện</option>
+                <option value="F">Chưa đạt (F)</option>
+                <option value="D">D / D+ (1.0 – 1.5)</option>
+                <option value="C">C / C+ (2.0 – 2.5)</option>
+                <option value="B">B / B+ (3.0 – 3.5)</option>
+                <option value="A">A (3.8)</option>
+              </select>
+            </div>
+            <div class="subview-control-group subview-search-wrap">
+              <input
+                type="search"
+                id="imp-search-input"
+                class="subview-search-input"
+                placeholder="🔍 Tìm mã HP hoặc tên môn..."
+                aria-label="Tìm môn học cần cải thiện"
+              />
+            </div>
+          </section>
+
+          <div id="improve-recommendation-banner" class="improve-rec-banner"></div>
+
+          <section class="table-container subview-table-card">
+            <div class="table-scroll">
+              <table class="grade-table subview-table">
+                <thead>
+                  <tr>
+                    <th scope="col" class="text-center" style="width: 48px;">Chọn</th>
+                    <th scope="col" style="width: 120px;">Mã HP</th>
+                    <th scope="col">Tên Môn Học</th>
+                    <th scope="col" class="text-center" style="width: 72px;">Số TC</th>
+                    <th scope="col" class="text-center" style="width: 110px;">Điểm hiện tại</th>
+                    <th scope="col" class="text-center" style="width: 130px;">Điểm giả định</th>
+                    <th scope="col" class="text-center" style="width: 120px;">Tăng GPA (Hệ 4)</th>
+                    <th scope="col" class="text-center" style="width: 130px;">Đề xuất</th>
+                  </tr>
+                </thead>
+                <tbody id="improve-table-body">
+                  <tr>
+                    <td colspan="8" class="text-center font-medium">Chưa có dữ liệu bảng điểm.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <!-- ============================================================ -->
+        <!--  SUB-VIEW: BIỂU ĐỒ & THỐNG KÊ ĐIỂM (2 TAB CON)               -->
+        <!-- ============================================================ -->
+        <div id="tab-content-gpa-chart" class="tab-pane subview-pane" style="display: none">
+          <header class="topbar subview-topbar">
+            <div class="subview-title-group">
+              <button type="button" id="btn-back-from-gpa-chart" class="btn-secondary subview-back-btn">
+                ← Quay lại Bảng điểm
+              </button>
+              <div>
+                <h1>📈 Biểu Đồ &amp; Thống Kê Điểm</h1>
+                <p class="subtitle text-muted font-medium">
+                  Theo dõi xu hướng GPA qua các kỳ và so sánh điểm từng môn với trung bình lớp học phần.
+                </p>
+              </div>
+            </div>
+            <div class="gpa-chart-controls" id="gpa-trend-controls">
+              <div class="segmented-control" role="group" aria-label="Chọn thang điểm">
+                <button type="button" class="seg-btn active" data-gpa-scale="4">Hệ 4</button>
+                <button type="button" class="seg-btn" data-gpa-scale="10">Hệ 10</button>
+              </div>
+              <div class="segmented-control" role="group" aria-label="Chọn cách gom nhóm">
+                <button type="button" class="seg-btn active" data-gpa-group="semester">Theo Học kỳ</button>
+                <button type="button" class="seg-btn" data-gpa-group="year">Theo Năm học</button>
+              </div>
+            </div>
+            <div class="gpa-chart-controls" id="gpa-class-avg-controls" style="display: none;">
+              <button type="button" id="btn-refresh-class-avg" class="btn-secondary">
+                🔄 Tải lại kỳ này
+              </button>
+            </div>
+          </header>
+
+          <div class="gpa-subtabs-bar" role="tablist" aria-label="Chế độ biểu đồ">
+            <button type="button" role="tab" aria-selected="true" class="gpa-subtab-btn active" data-gpa-subtab="trend">
+              📈 Biến động GPA
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="gpa-subtab-btn" data-gpa-subtab="class-avg">
+              📊 So sánh Lớp HP
+            </button>
+          </div>
+
+          <div id="gpa-panel-trend">
+            <section class="gpa-chart-card">
+              <div class="gpa-chart-card-head">
+                <h3 id="gpa-chart-title">Biến động GPA (Hệ 4) theo Học kỳ</h3>
+                <div class="gpa-chart-legend">
+                  <span class="legend-item">
+                    <span class="legend-swatch legend-term"></span>
+                    <span id="gpa-legend-term-label">GPA Học kỳ</span>
+                  </span>
+                  <span class="legend-item">
+                    <span class="legend-swatch legend-cum"></span>
+                    <span>GPA Tích lũy</span>
+                  </span>
+                </div>
+              </div>
+              <div class="gpa-svg-stage" id="gpa-chart-svg-wrap">
+                <div class="grad-target-empty">Chưa có dữ liệu điểm để vẽ biểu đồ.</div>
+              </div>
+              <div id="gpa-chart-tooltip" class="gpa-chart-tooltip" style="display: none;"></div>
+            </section>
+
+            <section class="table-container subview-table-card">
+              <div class="table-scroll">
+                <table class="grade-table subview-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" rowspan="2" class="text-center" style="width: 56px;">STT</th>
+                      <th scope="col" rowspan="2" id="gpa-table-period-col">Học kỳ</th>
+                      <th scope="col" rowspan="2" class="text-center">TC tính GPA</th>
+                      <th scope="colgroup" colspan="3" id="gpa-table-term-group-col" class="text-center gpa-group-th is-term gpa-col-term-start">Điểm Học kỳ</th>
+                      <th scope="colgroup" colspan="3" class="text-center gpa-group-th is-cum gpa-col-cum-start">Điểm Tích lũy</th>
+                    </tr>
+                    <tr>
+                      <th scope="col" class="text-center sub-th gpa-sub-th is-term gpa-col-term-start">Hệ 10</th>
+                      <th scope="col" class="text-center sub-th gpa-sub-th is-term">Hệ 4</th>
+                      <th scope="col" class="text-center sub-th gpa-sub-th is-term">Xếp loại</th>
+                      <th scope="col" class="text-center sub-th gpa-sub-th is-cum gpa-col-cum-start">Hệ 10</th>
+                      <th scope="col" class="text-center sub-th gpa-sub-th is-cum">Hệ 4</th>
+                      <th scope="col" class="text-center sub-th gpa-sub-th is-cum">Xếp loại</th>
+                    </tr>
+                  </thead>
+                  <tbody id="gpa-chart-table-body">
+                    <tr>
+                      <td colspan="9" class="text-center font-medium">Chưa có dữ liệu.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <div id="gpa-panel-class-avg" style="display: none;">
+            <div id="class-avg-dot-pills" class="class-avg-pill-strip" role="tablist" aria-label="Chọn học kỳ đã có dữ liệu"></div>
+            <section class="gpa-chart-card">
+              <div class="gpa-chart-card-head">
+                <h3 id="class-avg-chart-title">So sánh Điểm của bạn &amp; Điểm TB lớp học phần</h3>
+                <div class="gpa-chart-legend">
+                  <span class="legend-item">
+                    <span class="legend-swatch legend-bar-my"></span>
+                    <span>Điểm của bạn</span>
+                  </span>
+                  <span class="legend-item">
+                    <span class="legend-swatch legend-line-avg"></span>
+                    <span>Điểm TB lớp học phần</span>
+                  </span>
+                </div>
+              </div>
+              <div class="gpa-svg-stage" id="class-avg-svg-wrap">
+                <div class="grad-target-empty">Chọn học kỳ để tải biểu đồ so sánh với lớp học phần.</div>
+              </div>
+              <div id="class-avg-tooltip" class="gpa-chart-tooltip" style="display: none;"></div>
+            </section>
+
+            <section class="table-container subview-table-card">
+              <div class="table-scroll">
+                <table class="grade-table subview-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" class="text-center" style="width: 56px;">STT</th>
+                      <th scope="col">Tên Môn Học</th>
+                      <th scope="col" class="text-center" style="width: 120px;">Điểm của bạn</th>
+                      <th scope="col" class="text-center" style="width: 140px;">Điểm TB lớp HP</th>
+                      <th scope="col" class="text-center" style="width: 120px;">Chênh lệch</th>
+                      <th scope="col" class="text-center" style="width: 160px;">Đánh giá</th>
+                    </tr>
+                  </thead>
+                  <tbody id="class-avg-table-body">
+                    <tr>
+                      <td colspan="6" class="text-center font-medium">Chưa có dữ liệu.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
         </div>
 
         <div id="tab-content-settings" class="tab-pane" style="display: none">
@@ -749,6 +1035,93 @@
                     style="background: #f6bf26"
                   ></div>
                   <span class="portal-hex-display">#f6bf26</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- R3: LMS Auto-Login Settings -->
+            <div class="settings-subsection" id="settings-lms-section">
+              <div class="settings-subsection-header">
+                <span class="settings-subsection-title">🎓 Tự động đăng nhập LMS IUH (lms.iuh.edu.vn)</span>
+                <span class="settings-subsection-sub">Mặc định tắt — chỉ kích hoạt khi bạn chủ động bật</span>
+              </div>
+
+              <label class="settings-check-row" for="setting-lms-autologin">
+                <input type="checkbox" id="setting-lms-autologin" />
+                <span>Bật tự động đăng nhập Moodle khi mở trang LMS</span>
+              </label>
+
+              <label class="settings-check-row" for="setting-lms-use-sv-creds">
+                <input type="checkbox" id="setting-lms-use-sv-creds" checked />
+                <span>Dùng chung MSSV &amp; Mật khẩu cổng SV phía trên</span>
+              </label>
+
+              <div id="setting-lms-custom-creds" class="settings-creds-grid">
+                <div>
+                  <label for="setting-lms-user" class="settings-field-label">Tài khoản LMS riêng:</label>
+                  <input type="text" id="setting-lms-user" class="settings-input" autocomplete="off" placeholder="Nhập MSSV / tài khoản LMS" />
+                </div>
+                <div>
+                  <label for="setting-lms-pass" class="settings-field-label">Mật khẩu LMS riêng:</label>
+                  <input type="password" id="setting-lms-pass" class="settings-input" autocomplete="off" placeholder="Nhập mật khẩu LMS" />
+                </div>
+              </div>
+            </div>
+
+            <!-- R5: Smart Background Notifications Settings -->
+            <div class="settings-subsection" id="settings-notify-section">
+              <div class="settings-subsection-header">
+                <span class="settings-subsection-title">🔔 Thông báo thông minh chạy ngầm</span>
+                <span class="settings-subsection-sub">Tự kiểm tra tuần tự điểm mới, lịch thi, đổi lịch học &amp; deadline LMS</span>
+              </div>
+
+              <label class="settings-check-row" for="setting-notify-enabled">
+                <input type="checkbox" id="setting-notify-enabled" checked />
+                <span>Bật kiểm tra và thông báo nền (Chrome Notifications)</span>
+              </label>
+
+              <div class="settings-interval-row">
+                <label for="setting-notify-interval" class="settings-field-label" style="margin: 0;">Chu kỳ kiểm tra:</label>
+                <select id="setting-notify-interval" class="settings-select">
+                  <option value="15">Mỗi 15 phút</option>
+                  <option value="30" selected>Mỗi 30 phút (Khuyên dùng)</option>
+                  <option value="60">Mỗi 60 phút</option>
+                  <option value="120">Mỗi 2 giờ</option>
+                </select>
+              </div>
+
+              <div class="settings-notify-checks">
+                <label class="settings-check-row" for="setting-notify-grades">
+                  <input type="checkbox" id="setting-notify-grades" checked />
+                  <span>📊 Điểm học tập mới hoặc thay đổi</span>
+                </label>
+                <label class="settings-check-row" for="setting-notify-exams">
+                  <input type="checkbox" id="setting-notify-exams" checked />
+                  <span>📝 Lịch thi mới xuất hiện</span>
+                </label>
+                <label class="settings-check-row" for="setting-notify-schedule">
+                  <input type="checkbox" id="setting-notify-schedule" checked />
+                  <span>🏫 Thay đổi phòng học, giảng viên, tiết học hoặc lịch trực tuyến/tạm ngưng</span>
+                </label>
+                <label class="settings-check-row" for="setting-notify-lms">
+                  <input type="checkbox" id="setting-notify-lms" checked />
+                  <span>⏰ Nhắc hạn nộp bài tập / Quiz trên LMS (≤ 24h &amp; ≤ 3h)</span>
+                </label>
+              </div>
+
+              <div class="settings-notify-actions">
+                <button type="button" id="btn-test-smart-notify" class="lhp-mini-btn">
+                  🔔 Kiểm tra ngay
+                </button>
+                <span id="smart-notify-test-status" class="settings-notify-status" role="status" aria-live="polite"></span>
+              </div>
+
+              <div class="notify-history-panel">
+                <div class="notify-history-head">
+                  <span>🕘 Lịch sử thông báo gần đây (tối đa 50)</span>
+                </div>
+                <div id="notify-history-list" class="notify-history-list">
+                  <div class="notify-history-empty">Chưa có thông báo nào được ghi nhận.</div>
                 </div>
               </div>
             </div>
@@ -1388,6 +1761,16 @@
           </section>
         </div>
 
+        <!-- ============================================================ -->
+        <!--  TAB: LMS & DEADLINE RADAR (R3)                              -->
+        <!-- ============================================================ -->
+        <section id="tab-content-lms" class="tab-pane" style="display: none"></section>
+
+        <!-- ============================================================ -->
+        <!--  TAB: ĐIỂM RÈN LUYỆN (R4)                                    -->
+        <!-- ============================================================ -->
+        <section id="tab-content-drl" class="tab-pane" style="display: none"></section>
+
         <!-- Modal Chi tiết lịch học -->
         
 
@@ -1597,8 +1980,15 @@
       </div>
     </div>
 
+    <script src="../shared/campus-timetable.js"></script>
+    <script src="timetable-png.js"></script>
+    <script src="../shared/lms-parser.js"></script>
+    <script src="../shared/drl-parser.js"></script>
+    <script src="../shared/notify-diff.js"></script>
     <script src="grade-scraper.js"></script>
     <script src="dkhp-api.js"></script>
+    <script src="lms-client.js"></script>
+    <script src="drl-client.js"></script>
     <script src="portal.js"></script>
     <script src="data-exporter.js"></script>
 

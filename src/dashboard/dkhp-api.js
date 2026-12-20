@@ -3574,14 +3574,68 @@ function renderLhpCalendar(allSchedules = [], ghostSchedules = [], activeIdDot =
   const container = document.getElementById("lhp-calendar-container");
   if (!container) return;
 
-  const hasPlannedBlocks =
-    Array.isArray(allSchedules) &&
-    allSchedules.some((s) => s.statusType === "planned" || s.statusType === "swap_preview");
+  const rawSchedules = Array.isArray(allSchedules) ? allSchedules : [];
+  const safeSchedules = [];
+  const seenRenderKeys = new Set();
+  rawSchedules.forEach((ev) => {
+    const key = `${ev.statusType || "reg"}_${ev.tenMon || ""}_${ev.col}_${ev.start}_${ev.end}_${ev.isLT === false ? "TH" : "LT"}`;
+    if (seenRenderKeys.has(key)) return;
+    seenRenderKeys.add(key);
+    safeSchedules.push(ev);
+  });
+
+  const transferReport =
+    typeof detectCampusTransfers === "function"
+      ? detectCampusTransfers(safeSchedules)
+      : { hasWarning: false, transfers: [], involvedKeySet: new Set() };
+
+  const transferBannerHtml = transferReport.hasWarning
+    ? `<div id="lhp-campus-transfer-banner" class="lhp-campus-transfer-banner" role="alert">
+        <div class="lhp-campus-transfer-header">
+          <span class="lhp-campus-transfer-title">🏃 Cảnh báo 'chạy cơ sở'</span>
+          <span class="lhp-campus-transfer-count">${transferReport.transfers.length} lượt chuyển</span>
+        </div>
+        <ul class="lhp-campus-transfer-list">
+          ${transferReport.transfers
+            .map((t) => {
+              const fromRoom = t.fromBlock?.phong || "Chưa rõ";
+              const toRoom = t.toBlock?.phong || "Chưa rõ";
+              const gapCls = t.isOverlap
+                ? "is-overlap"
+                : t.isTight
+                ? "is-tight"
+                : "";
+              return `<li><b>${escapeHtml(t.dayLabel)}</b>: ${escapeHtml(
+                t.fromCampus?.shortName || ""
+              )} (${escapeHtml(fromRoom)}, T${t.fromBlock?.start}-${
+                t.fromBlock?.end
+              }) → ${escapeHtml(t.toCampus?.shortName || "")} (${escapeHtml(
+                toRoom
+              )}, T${t.toBlock?.start}-${
+                t.toBlock?.end
+              }) · <span class="lhp-campus-gap ${gapCls}">${escapeHtml(
+                t.gapLabel
+              )}</span></li>`;
+            })
+            .join("")}
+        </ul>
+      </div>`
+    : "";
+
+  const hasPlannedBlocks = safeSchedules.some(
+    (s) => s.statusType === "planned" || s.statusType === "swap_preview"
+  );
 
   container.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin: 0 0 12px 2px;">
       <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
         <h3 style="margin: 0; font-size: 15.5px; color: var(--text-main);">🗓️ Thời khóa biểu tuần</h3>
+        <button
+          type="button"
+          id="btn-export-lhp-png"
+          class="lhp-mini-btn"
+          title="Xuất Thời khóa biểu tuần ra ảnh PNG (Canvas 2D)"
+        >🖼️ Tải ảnh TKB (.png)</button>
         ${
           hasPlannedBlocks
             ? `<button
@@ -3615,6 +3669,7 @@ function renderLhpCalendar(allSchedules = [], ghostSchedules = [], activeIdDot =
         </span>
       </div>
     </div>
+    ${transferBannerHtml}
     <div id="lhp-calendar-grid" style="
       display: grid;
       grid-template-columns: 48px repeat(7, 1fr);
@@ -3638,6 +3693,39 @@ function renderLhpCalendar(allSchedules = [], ghostSchedules = [], activeIdDot =
     </div>
   `;
 
+  const btnExportPng = document.getElementById("btn-export-lhp-png");
+  if (btnExportPng) {
+    btnExportPng.addEventListener("click", async () => {
+      if (typeof exportTimetablePng !== "function") {
+        console.warn("[LHP] exportTimetablePng chưa được nạp.");
+        return;
+      }
+      const resolvedDot = activeIdDot || getActiveLhpDot();
+      const rawDotText =
+        typeof getDotTextById === "function" ? getDotTextById(resolvedDot) : "";
+      const subtitle =
+        typeof formatSemesterDisplayName === "function"
+          ? formatSemesterDisplayName(rawDotText)
+          : rawDotText;
+      const oldText = btnExportPng.textContent;
+      btnExportPng.disabled = true;
+      btnExportPng.textContent = "⏳ Đang xuất PNG...";
+      try {
+        await exportTimetablePng(safeSchedules, {
+          dotId: resolvedDot,
+          dotText: rawDotText,
+          subtitle,
+          transfers: transferReport.transfers,
+        });
+      } catch (err) {
+        console.error("[LHP] Lỗi xuất ảnh PNG TKB:", err);
+      } finally {
+        btnExportPng.disabled = false;
+        btnExportPng.textContent = oldText;
+      }
+    });
+  }
+
   const btnClearCal = document.getElementById("btn-cal-clear-keep-clipboard");
   if (btnClearCal) {
     btnClearCal.addEventListener("click", () => {
@@ -3660,16 +3748,6 @@ function renderLhpCalendar(allSchedules = [], ghostSchedules = [], activeIdDot =
       grid.appendChild(cell);
     }
   }
-
-  const rawSchedules = Array.isArray(allSchedules) ? allSchedules : [];
-  const safeSchedules = [];
-  const seenRenderKeys = new Set();
-  rawSchedules.forEach((ev) => {
-    const key = `${ev.statusType || "reg"}_${ev.tenMon || ""}_${ev.col}_${ev.start}_${ev.end}_${ev.isLT === false ? "TH" : "LT"}`;
-    if (seenRenderKeys.has(key)) return;
-    seenRenderKeys.add(key);
-    safeSchedules.push(ev);
-  });
 
   const safeGhosts = Array.isArray(ghostSchedules) ? ghostSchedules : [];
 
@@ -3760,8 +3838,18 @@ function renderLhpCalendar(allSchedules = [], ghostSchedules = [], activeIdDot =
       tagText = `${loai}${ev.nhomTH ? ` · Tổ ${ev.nhomTH}` : ""}${shortLhp ? ` · ..${shortLhp}` : ""}`;
     }
 
+    const blockTransferKey =
+      typeof makeScheduleBlockKey === "function"
+        ? makeScheduleBlockKey(ev)
+        : `${ev.statusType || "reg"}_${ev.tenMon || ""}_${ev.col}_${ev.start}_${ev.end}_${loai}`;
+    const isTransferInvolved =
+      !ev.isSupersededBySwap &&
+      transferReport.involvedKeySet &&
+      transferReport.involvedKeySet.has(blockTransferKey);
+    const transferCls = isTransferInvolved ? "cal-block--campus-transfer" : "";
+
     const block = document.createElement("div");
-    block.className = `cal-block ${variantCls} ${splitCls}`.trim();
+    block.className = `cal-block ${variantCls} ${splitCls} ${transferCls}`.trim();
     block.style.gridColumn = String(ev.col);
     block.style.gridRow = `${ev.start + 1} / ${ev.end + 2}`;
 
@@ -3773,7 +3861,7 @@ function renderLhpCalendar(allSchedules = [], ghostSchedules = [], activeIdDot =
       ? "[ĐANG ĐK - Sẽ thay nếu đổi lớp] "
       : "[✅ ĐÃ ĐK] ";
 
-    block.title = `${modeTitle}${ev.tenMon} (${loai})\nMã LHP: ${rawLhp || "—"}${ev.nhomTH ? ` (Tổ ${ev.nhomTH})` : ""}\nPhòng: ${ev.phong || "—"}\nGV: ${ev.giangVien || "—"}\nTiết: ${ev.start}-${ev.end}${isConflict ? "\n⚠️ CẢNH BÁO: Bị trùng tiết học với môn khác!" : ""}`;
+    block.title = `${modeTitle}${ev.tenMon} (${loai})\nMã LHP: ${rawLhp || "—"}${ev.nhomTH ? ` (Tổ ${ev.nhomTH})` : ""}\nPhòng: ${ev.phong || "—"}\nGV: ${ev.giangVien || "—"}\nTiết: ${ev.start}-${ev.end}${isConflict ? "\n⚠️ CẢNH BÁO: Bị trùng tiết học với môn khác!" : ""}${isTransferInvolved ? "\n🏃 CẢNH BÁO: Có chuyển cơ sở khác địa điểm trong ngày!" : ""}`;
 
     block.innerHTML = `
       <div class="cal-block-top">
@@ -3786,6 +3874,11 @@ function renderLhpCalendar(allSchedules = [], ghostSchedules = [], activeIdDot =
       </div>
       <div class="cal-block-title">${escapeHtml(ev.tenMon || "")}</div>
       <div class="cal-block-meta">📍 ${escapeHtml(ev.phong || "Chưa rõ")} &bull; ${loai}</div>
+      ${
+        isTransferInvolved
+          ? `<div class="cal-campus-badge-row"><span class="cal-campus-badge">🏃 Chạy cơ sở</span></div>`
+          : ""
+      }
     `;
 
     const unpinBtn = block.querySelector(".cal-unpin-btn");

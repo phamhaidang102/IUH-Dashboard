@@ -8,11 +8,14 @@
     "alarms",
     "tabs",
     "declarativeNetRequest",
-    "offscreen"
+    "offscreen",
+    "notifications"
   ],
   "host_permissions": [
     "*://sv.iuh.edu.vn/*",
     "*://dkhp.iuh.edu.vn/*",
+    "https://lms.iuh.edu.vn/*",
+    "https://doantn.iuh.edu.vn/*",
     "http://localhost:3080/*",
     "http://127.0.0.1:3080/*"
   ],
@@ -65,6 +68,10 @@
         "http://127.0.0.1:3080/*"
       ],
       "js": ["src/content/dkhp_agent.js"]
+    },
+    {
+      "matches": ["https://lms.iuh.edu.vn/*"],
+      "js": ["src/content/lms_autologin.js"]
     }
   ],
   "web_accessible_resources": [

@@ -293,7 +293,7 @@ function buildScoreInputCell(value, extraClass) {
 
 function buildSubjectRow(sub, semIndex) {
   const tr = document.createElement("tr");
-  tr.className = "subject-row";
+  tr.className = sub.isInProgress ? "subject-row in-progress-row" : "subject-row";
   tr.dataset.semIdx = semIndex;
   tr.dataset.mahp = sub.maHP;
   tr.dataset.tenhp = sub.tenHP || "";
@@ -302,6 +302,9 @@ function buildSubjectRow(sub, semIndex) {
   tr.dataset.istichhop = sub.isTichHop;
   tr.dataset.isthuchanhthuan = sub.isThucHanhThuan;
   tr.dataset.istotnghiep = sub.isTotNghiep;
+  if (sub.isInProgress) {
+    tr.dataset.inprogress = "true";
+  }
 
   const tkHtml = Array.from({ length: 6 }, (_, i) =>
     buildScoreInputCell(
@@ -316,9 +319,21 @@ function buildSubjectRow(sub, semIndex) {
     ),
   ).join("");
 
+  const isPendingNoScore =
+    Boolean(sub.isInProgress) &&
+    (sub.diem10 === null || sub.diem10 === undefined || isNaN(sub.diem10));
+  const inProgressBadgeHtml = sub.isInProgress
+    ? ' <span class="badge-in-progress" title="Môn đang học từ Lớp học phần — nhập điểm vào các ô để mô phỏng GPA">Đang học</span>'
+    : "";
+  const datCellHtml = isPendingNoScore
+    ? '<span class="cell-pending-dash" title="Chưa có điểm — nhập điểm để mô phỏng">—</span>'
+    : sub.isDat
+      ? '<span style="color: var(--success);">✅</span>'
+      : '<span style="color: var(--danger);">❌</span>';
+
   tr.innerHTML = `
-        <td>${sub.maHP}</td>
-        <td class="font-medium">${sub.tenHP}${sub.isExcludedFromGPA ? '<br><span style="font-size: 10px; color: var(--text-muted);">(Không tính GPA)</span>' : ""}</td>
+        <td>${escapeGradHtml(sub.maHP)}</td>
+        <td class="font-medium">${escapeGradHtml(sub.tenHP)}${inProgressBadgeHtml}${sub.isExcludedFromGPA ? '<br><span style="font-size: 10px; color: var(--text-muted);">(Không tính GPA)</span>' : ""}</td>
         <td class="text-center font-bold">${sub.soTC}</td>
         ${tkHtml}
         ${thHtml}
@@ -326,9 +341,9 @@ function buildSubjectRow(sub, semIndex) {
         ${buildScoreInputCell(sub.diemThi, "ck-input")}
         <td class="text-center font-bold cell-he10">${formatDiem(sub.diem10)}</td>
         <td class="text-center font-bold cell-he4">${formatDiem(sub.diem4)}</td>
-        <td class="text-center font-bold cell-chu">${sub.diemChu || "-"}</td>
-        <td class="text-center font-medium cell-xl">${sub.xepLoai || "-"}</td>
-        <td class="text-center cell-dat">${sub.isDat ? '<span style="color: var(--success);">✅</span>' : '<span style="color: var(--danger);">❌</span>'}</td>
+        <td class="text-center font-bold cell-chu">${escapeGradHtml(sub.diemChu || "-")}</td>
+        <td class="text-center font-medium cell-xl">${escapeGradHtml(sub.xepLoai || "-")}</td>
+        <td class="text-center cell-dat">${datCellHtml}</td>
     `;
 
   setScoreColorClass(tr.querySelector(".cell-he10"), sub.diem10);
@@ -362,6 +377,112 @@ function buildSubjectRow(sub, semIndex) {
   return tr;
 }
 
+let _renderedSemesters = [];
+let _pendingEnrolledCourses = [];
+
+function parseSemesterYearTermKey(label) {
+  const s = String(label || "").trim();
+  const yr = s.match(/(\d{4})[\s\-–_]+(\d{4})/);
+  const hk = s.match(/(?:HK|Học\s*kỳ|Kỳ)\s*(\d+)/i);
+  if (!yr || !hk) return "";
+  return `${yr[1]}-${yr[2]}|${hk[1]}`;
+}
+
+function mergeEnrolledPendingCourses(semesters, enrolledCurrent) {
+  const merged = (semesters || []).map((sem) => ({
+    ...sem,
+    subjects: Array.isArray(sem.subjects) ? [...sem.subjects] : [],
+  }));
+  const pendingCourses = [];
+
+  const courses = Array.isArray(enrolledCurrent?.courses)
+    ? enrolledCurrent.courses
+    : [];
+  if (courses.length === 0) {
+    return { semesters: merged, pendingCourses };
+  }
+
+  const targetKey = parseSemesterYearTermKey(enrolledCurrent.dotLabel);
+  let targetSem = targetKey
+    ? merged.find(
+        (s) =>
+          !String(s.semesterName || "").startsWith("📌") &&
+          parseSemesterYearTermKey(s.semesterName) === targetKey,
+      )
+    : null;
+
+  if (!targetSem && enrolledCurrent.dotLabel) {
+    targetSem = {
+      semesterName: formatSemesterDisplayName(enrolledCurrent.dotLabel),
+      subjects: [],
+      summary: {},
+    };
+    merged.push(targetSem);
+  }
+
+  if (!targetSem) {
+    return { semesters: merged, pendingCourses };
+  }
+
+  const existingCodes = new Set();
+  const existingPrefix10 = new Set();
+  const existingNames = new Set();
+
+  targetSem.subjects.forEach((sub) => {
+    const code = String(sub.maHP || "").trim();
+    if (code) {
+      existingCodes.add(code);
+      if (code.length >= 10) existingPrefix10.add(code.slice(0, 10));
+    }
+    const norm = normalizeSubjectNameSimple(sub.tenHP || "");
+    if (norm) existingNames.add(norm);
+  });
+
+  courses.forEach((c) => {
+    const maLHP = String(c.maLHP || "").trim();
+    const prefix10 = maLHP.length >= 10 ? maLHP.slice(0, 10) : "";
+    const normName = normalizeSubjectNameSimple(c.tenHP || "");
+
+    const alreadyInTable =
+      (maLHP && existingCodes.has(maLHP)) ||
+      (prefix10 && existingPrefix10.has(prefix10)) ||
+      (normName && existingNames.has(normName));
+
+    if (alreadyInTable) return;
+
+    const pendingSub = {
+      maHP: maLHP || "Đang học",
+      tenHP: c.tenHP,
+      soTC: Number.isFinite(c.soTC) ? c.soTC : 0,
+      isExcludedFromGPA: Boolean(c.isExcludedFromGPA),
+      isTotNghiep: Boolean(c.isTotNghiep),
+      isTichHop: false,
+      isThucHanhThuan: false,
+      tk: [null, null, null, null, null, null],
+      th: [null, null, null, null],
+      diemGK: null,
+      diemThi: null,
+      diem10: null,
+      diem4: null,
+      diemChu: "",
+      xepLoai: "Đang học",
+      isDat: false,
+      isInProgress: true,
+    };
+
+    targetSem.subjects.push(pendingSub);
+    pendingCourses.push(pendingSub);
+
+    if (maLHP) {
+      existingCodes.add(maLHP);
+      if (prefix10) existingPrefix10.add(prefix10);
+    }
+    if (normName) existingNames.add(normName);
+  });
+
+  return { semesters: merged, pendingCourses };
+}
+
 function renderSemesters(semesters) {
   const tbody = $("grade-table-body");
   if (!tbody) return;
@@ -369,8 +490,12 @@ function renderSemesters(semesters) {
   semesters.forEach((sem, semIndex) => {
     if (!sem.subjects || !sem.subjects.length) return;
 
+    const rawSemName = String(sem.semesterName || "");
+    const displaySemName = rawSemName.startsWith("📌")
+      ? rawSemName
+      : formatSemesterDisplayName(rawSemName);
     const header = document.createElement("tr");
-    header.innerHTML = `<td colspan="20" style="background: rgba(59, 130, 246, 0.1); color: var(--primary); font-weight: bold;">📚 ${sem.semesterName}</td>`;
+    header.innerHTML = `<td colspan="20" style="background: rgba(59, 130, 246, 0.1); color: var(--primary); font-weight: bold;">📚 ${escapeGradHtml(displaySemName)}</td>`;
     tbody.appendChild(header);
 
     sem.subjects.forEach((sub) =>
@@ -396,7 +521,13 @@ function renderDashboard(data) {
   if (!tbody || !data) return;
   tbody.innerHTML = "";
   renderProgressChart(data.creditInfo);
-  renderSemesters(data.semesters || []);
+  const merged = mergeEnrolledPendingCourses(
+    data.semesters || [],
+    data.enrolledCurrent,
+  );
+  _renderedSemesters = merged.semesters;
+  _pendingEnrolledCourses = merged.pendingCourses;
+  renderSemesters(_renderedSemesters);
   recalculateOverallGPA();
 }
 
@@ -588,14 +719,21 @@ function simulateRowCalculation(tr) {
   const xlCell = tr.querySelector(".cell-xl");
   const datCell = tr.querySelector(".cell-dat");
 
+  const isPendingNoScore =
+    diem10 === null && tr.dataset.inprogress === "true";
+
   if (he10Cell) he10Cell.innerText = formatDiem(diem10);
   if (he4Cell) he4Cell.innerText = formatDiem(quyDoi.he4);
   if (chuCell) chuCell.innerText = quyDoi.chu || "-";
-  if (xlCell) xlCell.innerText = quyDoi.xepLoai || "-";
+  if (xlCell) {
+    xlCell.innerText = isPendingNoScore ? "Đang học" : quyDoi.xepLoai || "-";
+  }
   if (datCell) {
-    datCell.innerHTML = quyDoi.isDat
-      ? '<span style="color: var(--success); font-size: 16px;">✅</span>'
-      : '<span style="color: var(--danger); font-size: 16px;">❌</span>';
+    datCell.innerHTML = isPendingNoScore
+      ? '<span class="cell-pending-dash" title="Chưa có điểm — nhập điểm để mô phỏng">—</span>'
+      : quyDoi.isDat
+        ? '<span style="color: var(--success); font-size: 16px;">✅</span>'
+        : '<span style="color: var(--danger); font-size: 16px;">❌</span>';
   }
 
   setScoreColorClass(he10Cell, diem10);
@@ -679,8 +817,13 @@ function recalculateOverallGPA() {
   if (!globalDashboardData) return;
 
   const globalHistory = {};
+  const semesterHistory = [];
   let totalTCDatOverall = 0;
-  const numSemesters = (globalDashboardData.semesters || []).length;
+  const semList =
+    _renderedSemesters.length > 0
+      ? _renderedSemesters
+      : globalDashboardData.semesters || [];
+  const numSemesters = semList.length;
 
   for (let i = 0; i < numSemesters; i++) {
     const semRows = document.querySelectorAll(
@@ -702,6 +845,24 @@ function recalculateOverallGPA() {
 
     updateSemesterSummaryUI(i, sGpa10, sGpa4, cGpa10, cGpa4);
     totalTCDatOverall = cumTCDat;
+
+    const semObj = semList[i];
+    semesterHistory.push({
+      semIdx: i,
+      semesterName: semObj?.semesterName || `Học kỳ ${i + 1}`,
+      semTC,
+      semSum10,
+      semSum4,
+      sGpa10: semTC > 0 ? parseFloat(sGpa10) : null,
+      sGpa4: semTC > 0 ? parseFloat(sGpa4) : null,
+      cumTC,
+      cumSum10,
+      cumSum4,
+      cumTCDat,
+      cGpa10: cumTC > 0 ? parseFloat(cGpa10) : null,
+      cGpa4: cumTC > 0 ? parseFloat(cGpa4) : null,
+      hasGrades: semTC > 0,
+    });
   }
 
   const {
@@ -723,8 +884,12 @@ function recalculateOverallGPA() {
     cumSum10: finalCumSum10,
     cumSum4: finalCumSum4,
     globalHistory,
+    semesterHistory,
   };
   renderGraduationTargets(finalCumTC, finalCumSum4, globalHistory);
+  if (typeof refreshActiveGradeSubViews === "function") {
+    refreshActiveGradeSubViews();
+  }
 }
 
 // =============================================================================
@@ -1077,6 +1242,96 @@ function findImprovementCoursesForDeficit(deficitPoints, globalHistory, targetGr
   };
 }
 
+function mapGpa4ToMinLetter(avg4) {
+  if (avg4 > 3.8 + 1e-6) return "A+";
+  if (avg4 > 3.5 + 1e-6) return "A";
+  if (avg4 > 3.0 + 1e-6) return "B+";
+  if (avg4 > 2.5 + 1e-6) return "B";
+  if (avg4 > 2.0 + 1e-6) return "C+";
+  if (avg4 > 1.5 + 1e-6) return "C";
+  if (avg4 > 1.0 + 1e-6) return "D+";
+  return "D";
+}
+
+function buildMaintainTierRow(tier, remInfo, totalGpaTC, globalHistory) {
+  const M = tier.minGpa;
+  const remTC = remInfo.remTC;
+  const remCourseCount = remInfo.remainingCourses?.length || 0;
+  const countText = remCourseCount > 0 ? ` (${remCourseCount} môn)` : "";
+
+  if (remTC <= 0) {
+    return {
+      ...tier,
+      role: "lower",
+      roleLabel: "Duy trì",
+      achieved: true,
+      status: "maintain-safe",
+      cssClass: `${tier.cssClass} tier-maintain`,
+      primary: `🛡️ Đã đủ tín chỉ CTK — giữ vững loại ${tier.name}`,
+      tooltip: `Đã hoàn thành toàn bộ tín chỉ trong CTK, giữ vững xếp loại ${tier.name}.`,
+      creditsNote: `Giữ vững ${tier.name}`,
+      coursesNote: "—",
+      sub: "",
+    };
+  }
+
+  const reqAvg = (M * totalGpaTC - remInfo.effectiveCumSum4) / remTC;
+  const remBreakdown = decomposeCreditsToCourseBreakdown(remTC, remInfo.remainingCourses);
+  const tooltipDetail = remBreakdown.text
+    ? `Chi tiết CTK còn lại: ${remBreakdown.text} — để không rớt xuống ${tier.lowerTierName}`
+    : `Để không rớt xuống ${tier.lowerTierName}`;
+
+  if (reqAvg <= 1.0 + 1e-9) {
+    return {
+      ...tier,
+      role: "lower",
+      roleLabel: "Duy trì",
+      achieved: true,
+      status: "maintain-safe",
+      cssClass: `${tier.cssClass} tier-maintain`,
+      primary: `🛡️ An toàn — chỉ cần qua môn (≥ D) cho ${remTC} TC còn lại${countText}`,
+      tooltip: tooltipDetail,
+      creditsNote: `Qua môn ≥ D (${remTC} TC)`,
+      coursesNote: remBreakdown.text || `${remTC} TC`,
+      sub: "",
+    };
+  }
+
+  if (reqAvg <= 4.0 + 1e-9) {
+    const letter = mapGpa4ToMinLetter(reqAvg);
+    return {
+      ...tier,
+      role: "lower",
+      roleLabel: "Duy trì",
+      achieved: true,
+      status: "maintain",
+      cssClass: `${tier.cssClass} tier-maintain`,
+      primary: `🛡️ Duy trì TB ≥ ${reqAvg.toFixed(2)}/4 (~${letter}) cho ${remTC} TC còn lại${countText}`,
+      tooltip: tooltipDetail,
+      creditsNote: `TB ≥ ${reqAvg.toFixed(2)} (~${letter}) / ${remTC} TC`,
+      coursesNote: remBreakdown.text || `${remTC} TC`,
+      sub: "",
+    };
+  }
+
+  const deficitM = M * totalGpaTC - (remInfo.effectiveCumSum4 + 4.0 * remTC);
+  const impM = findImprovementCoursesForDeficit(deficitM, globalHistory, 4.0);
+  const impNote = impM.breakdownText || `${impM.impTC} TC`;
+  return {
+    ...tier,
+    role: "lower",
+    roleLabel: "Duy trì",
+    achieved: false,
+    status: "improve",
+    cssClass: `${tier.cssClass} tier-maintain`,
+    primary: `⚠️ Cần ${remTC} TC đạt A+ & cải thiện ${impM.impTC} TC để giữ ${tier.name}`,
+    tooltip: `Cần cải thiện: ${impNote} — để không rớt xuống ${tier.lowerTierName}`,
+    creditsNote: `${remTC} TC A+ & cải thiện ${impM.impTC} TC`,
+    coursesNote: `Cải thiện: ${impNote}`,
+    sub: "",
+  };
+}
+
 function computeGraduationTargetRows(
   cumTC,
   cumSum4,
@@ -1095,10 +1350,10 @@ function computeGraduationTargetRows(
   const currentGpa4 = cumTC > 0 ? cumSum4 / cumTC : 0;
 
   const TIERS = [
-    { key: "xs", name: "Xuất sắc", minGpa: 3.6, cssClass: "tier-xs" },
-    { key: "gioi", name: "Giỏi", minGpa: 3.2, cssClass: "tier-gioi" },
-    { key: "kha", name: "Khá", minGpa: 2.5, cssClass: "tier-kha" },
-    { key: "tb", name: "Trung bình", minGpa: 2.0, cssClass: "tier-tb" },
+    { key: "xs", name: "Xuất sắc", minGpa: 3.6, cssClass: "tier-xs", lowerTierName: "Giỏi" },
+    { key: "gioi", name: "Giỏi", minGpa: 3.2, cssClass: "tier-gioi", lowerTierName: "Khá" },
+    { key: "kha", name: "Khá", minGpa: 2.5, cssClass: "tier-kha", lowerTierName: "Trung bình" },
+    { key: "tb", name: "Trung bình", minGpa: 2.0, cssClass: "tier-tb", lowerTierName: "Yếu" },
   ];
 
   const allRows = TIERS.map((tier) => {
@@ -1142,7 +1397,7 @@ function computeGraduationTargetRows(
     const maxGpaAtA = (remInfo.effectiveCumSum4 + 3.8 * remInfo.remTC) / totalGpaTC;
     const maxGpaAtAPlus = (remInfo.effectiveCumSum4 + 4.0 * remInfo.remTC) / totalGpaTC;
 
-    // 1. Có thể kéo GPA chạm mốc T bằng điểm A (3.8) trong số tín chỉ còn lại
+    // 1. Có thể kéo GPA chạm mốc T bằng điểm A (3.8) trong số tín chỉ còn lại của CTK
     if (remInfo.remTC > 0 && maxGpaAtA >= T - 1e-9) {
       const rawK = Math.ceil((T * cumTC - cumSum4) / (3.8 - T) - 1e-9);
       const k = Math.min(remInfo.remTC, Math.max(1, rawK));
@@ -1158,7 +1413,7 @@ function computeGraduationTargetRows(
       };
     }
 
-    // 2. Cần điểm A+ (4.0) trong số tín chỉ còn lại để chạm mốc T
+    // 2. Cần điểm A+ (4.0) trong số tín chỉ còn lại của CTK để chạm mốc T
     if (remInfo.remTC > 0 && maxGpaAtAPlus >= T - 1e-9) {
       const rawK4 = Math.ceil((T * cumTC - cumSum4) / (4.0 - T) - 1e-9);
       const k4 = Math.min(remInfo.remTC, Math.max(1, rawK4));
@@ -1195,10 +1450,93 @@ function computeGraduationTargetRows(
     };
   });
 
-  // Ẩn các mốc GPA hiện tại đã đạt
-  const rows = allRows.filter((r) => !r.achieved);
+  // Xác định hạng hiện tại và chỉ lấy tối đa 2 mốc: Mốc trên (lên hạng) & Mốc dưới (duy trì hạng hiện tại)
+  const curIdx = TIERS.findIndex((t) => currentGpa4 >= t.minGpa - 1e-9);
+  const currentTier = curIdx >= 0 ? TIERS[curIdx] : { key: "yeu", name: "Yếu", minGpa: 0 };
 
-  return { remInfo, currentGpa4, totalGpaTC, rows, allRows };
+  let upperRow = null;
+  let lowerRow = null;
+
+  if (!remInfo.hasCtk) {
+    return {
+      remInfo,
+      currentGpa4,
+      totalGpaTC,
+      requiresCtk: true,
+      currentTier,
+      upperRow: null,
+      lowerRow: null,
+      rows: [],
+      allRows,
+    };
+  }
+
+  if (curIdx === -1) {
+    // Đang dưới 2.00 (Yếu): không có mốc duy trì thấp hơn -> hiển thị 2 mốc kế tiếp (Trung bình & Khá)
+    upperRow = { ...allRows[3], role: "upper", roleLabel: "Mốc trên" };
+    lowerRow = { ...allRows[2], role: "upper", roleLabel: "Kế tiếp" };
+  } else if (curIdx === 0) {
+    // Đang Xuất sắc (>= 3.60): dòng trên chúc mừng, dòng dưới duy trì không rớt xuống Giỏi
+    upperRow = {
+      ...TIERS[0],
+      role: "upper",
+      roleLabel: "Đã đạt",
+      achieved: true,
+      status: "achieved",
+      cssClass: "tier-xs grad-tier-celebrate",
+      primary: `🏆 Bạn đang ở mức xếp loại cao nhất (GPA ${currentGpa4.toFixed(2)})!`,
+      creditsNote: "Đã đạt",
+      coursesNote: "—",
+      sub: "",
+    };
+    lowerRow = buildMaintainTierRow(TIERS[0], remInfo, totalGpaTC, globalHistory);
+  } else {
+    // Đang ở Giỏi / Khá / Trung bình: dòng trên = mốc cao hơn kế tiếp, dòng dưới = duy trì mốc hiện tại
+    upperRow = { ...allRows[curIdx - 1], role: "upper", roleLabel: "Mốc trên" };
+    lowerRow = buildMaintainTierRow(TIERS[curIdx], remInfo, totalGpaTC, globalHistory);
+  }
+
+  const rows = [upperRow, lowerRow].filter(Boolean);
+
+  return {
+    remInfo,
+    currentGpa4,
+    totalGpaTC,
+    requiresCtk: false,
+    currentTier,
+    upperRow,
+    lowerRow,
+    rows,
+    allRows,
+  };
+}
+
+async function triggerSyncCtkFromGrades(triggerBtn) {
+  if (typeof fetchChuongTrinhKhung !== "function") return;
+  const btn = triggerBtn || $("btn-sync-ctk-from-grades");
+  if (btn) btn.disabled = true;
+  const oldText = btn ? btn.textContent : "";
+  if (btn) btn.textContent = "⏳ Đang tải CTK...";
+  try {
+    const data = await fetchChuongTrinhKhung();
+    if (data) {
+      _portalCtkData = data;
+      if (typeof buildCtkIndex === "function") buildCtkIndex(data);
+      if (typeof chrome !== "undefined" && chrome.storage?.local) {
+        chrome.storage.local.set({ iuh_ctk_data: data });
+      }
+      if (globalDashboardData) recalculateOverallGPA();
+    } else {
+      alert(
+        "Vui lòng mở và đăng nhập trang dkhp.iuh.edu.vn trước, sau đó bấm 'Tải CTK ngay' lại.",
+      );
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    }
+  }
 }
 
 function renderGraduationTargets(cumTC, cumSum4, globalHistory) {
@@ -1225,44 +1563,1281 @@ function renderGraduationTargets(cumTC, cumSum4, globalHistory) {
       badgeEl.textContent = `CTK: Còn ${calc.remInfo.remTC} TC (${calc.remInfo.remainingCourses.length} môn)`;
     } else {
       badgeEl.classList.remove("is-ctk");
-      badgeEl.textContent = `Ước lượng: Còn ${calc.remInfo.remTC} TC`;
+      badgeEl.textContent = "Chưa có CTK";
+    }
+  }
+  const enrolledBadgeEl = $("grad-enrolled-badge");
+  if (enrolledBadgeEl) {
+    if (_pendingEnrolledCourses.length > 0) {
+      const pendingTC = _pendingEnrolledCourses.reduce(
+        (acc, c) => acc + (Number(c.soTC) || 0),
+        0,
+      );
+      enrolledBadgeEl.style.display = "inline-flex";
+      enrolledBadgeEl.textContent = `📖 Đang học ${_pendingEnrolledCourses.length} môn (${pendingTC} TC)`;
+      const lines = _pendingEnrolledCourses.map(
+        (c) => `• ${c.tenHP} (${c.soTC} TC)`,
+      );
+      enrolledBadgeEl.title = `Các môn đang học chưa có điểm (có thể nhập điểm mô phỏng trực tiếp ở bảng bên dưới):\n${lines.join("\n")}`;
+    } else {
+      enrolledBadgeEl.style.display = "none";
+      enrolledBadgeEl.textContent = "";
+      enrolledBadgeEl.title = "";
     }
   }
   if (syncBtn) {
-    syncBtn.style.display = calc.remInfo.hasCtk ? "none" : "inline-flex";
+    syncBtn.style.display = "none";
   }
 
-  if (calc.rows.length === 0) {
+  if (calc.requiresCtk) {
     container.innerHTML = `
-      <div class="grad-tier-row tier-xs grad-tier-celebrate">
-        <div class="grad-tier-badge">
-          <span class="grad-tier-name">🏆 Xuất sắc</span>
-          <span class="grad-tier-min">GPA ${escapeGradHtml(calc.currentGpa4.toFixed(2))}</span>
+      <div class="grad-ctk-required-box">
+        <div class="grad-ctk-required-text">
+          <strong>Cần dữ liệu Chương trình khung (CTK)</strong>
+          <span>Hệ thống chỉ tính mục tiêu lên hạng &amp; duy trì dựa trên chính xác các môn, số tín chỉ còn lại trong CTK của bạn.</span>
         </div>
-        <div class="grad-tier-detail">
-          <span class="tier-ok">Bạn đã đạt mức xếp loại cao nhất!</span>
-        </div>
+        <button type="button" id="btn-sync-ctk-inline" class="btn-primary grad-ctk-inline-btn">
+          🔄 Tải CTK ngay
+        </button>
       </div>
     `;
+    const inlineBtn = $("btn-sync-ctk-inline");
+    if (inlineBtn) {
+      inlineBtn.addEventListener("click", () => triggerSyncCtkFromGrades(inlineBtn));
+    }
     return;
   }
 
   container.innerHTML = calc.rows
     .map((r) => {
-      const primaryClass = r.status === "improve" ? "tier-warn" : "";
+      const primaryClass =
+        r.status === "improve"
+          ? "tier-warn"
+          : r.status === "achieved" || r.status === "maintain-safe"
+            ? "tier-ok"
+            : "";
+      const roleTag = r.roleLabel
+        ? `<span class="grad-role-pill ${r.role === "lower" ? "is-lower" : "is-upper"}">${escapeGradHtml(r.roleLabel)}</span>`
+        : "";
+      const titleAttr = r.tooltip ? ` title="${escapeGradHtml(r.tooltip)}"` : "";
       return `
         <div class="grad-tier-row ${r.cssClass}">
           <div class="grad-tier-badge">
-            <span class="grad-tier-name">${escapeGradHtml(r.name)}</span>
+            <div class="grad-tier-title-line">
+              <span class="grad-tier-name">${escapeGradHtml(r.name)}</span>
+              ${roleTag}
+            </div>
             <span class="grad-tier-min">GPA ≥ ${r.minGpa.toFixed(2)}</span>
           </div>
-          <div class="grad-tier-detail">
+          <div class="grad-tier-detail"${titleAttr}>
             <span class="${primaryClass}">${escapeGradHtml(r.primary)}</span>
           </div>
         </div>
       `;
     })
     .join("");
+}
+
+// =============================================================================
+// SUB-VIEW 1: ĐỀ XUẤT HỌC CẢI THIỆN MÔN HỌC
+// =============================================================================
+const _improveState = {
+  targetTier: null,
+  targetGrade4: 3.8,
+  gradeFilter: "all",
+  search: "",
+  selectedCodes: new Set(),
+  customTargets: {},
+  bound: false,
+};
+
+function getGradeLetterFromHe4(he4) {
+  const v = Number(he4);
+  if (v >= 4.0 - 1e-6) return "A+";
+  if (v >= 3.8 - 1e-6) return "A";
+  if (v >= 3.5 - 1e-6) return "B+";
+  if (v >= 3.0 - 1e-6) return "B";
+  if (v >= 2.5 - 1e-6) return "C+";
+  if (v >= 2.0 - 1e-6) return "C";
+  if (v >= 1.5 - 1e-6) return "D+";
+  if (v >= 1.0 - 1e-6) return "D";
+  return "F";
+}
+
+function getGradeBucket(he4) {
+  const v = Number(he4);
+  if (v < 1.0 - 1e-6) return "F";
+  if (v < 2.0 - 1e-6) return "D";
+  if (v < 3.0 - 1e-6) return "C";
+  if (v < 3.8 - 1e-6) return "B";
+  return "A";
+}
+
+function getImproveCandidates(globalHistory, defaultTarget4) {
+  const list = [];
+  Object.entries(globalHistory || {}).forEach(([code, sub]) => {
+    if (!sub || sub.isExcluded || !sub.soTC || sub.soTC <= 0) return;
+    const he4 = Number(sub.he4);
+    const he10 = Number(sub.he10);
+    if (isNaN(he4)) return;
+    if (he4 >= 4.0 - 1e-6) return;
+    const simTarget = _improveState.customTargets[code] ?? defaultTarget4;
+    const effectiveTarget = Math.max(simTarget, he4);
+    const gainPoints = Math.max(0, (effectiveTarget - he4) * Number(sub.soTC));
+    list.push({
+      code,
+      tenHP: sub.tenHP || code,
+      soTC: Number(sub.soTC),
+      he10: isNaN(he10) ? 0 : he10,
+      he4,
+      letter: getGradeLetterFromHe4(he4),
+      bucket: getGradeBucket(he4),
+      simTarget,
+      gainPoints,
+    });
+  });
+  return list.sort(
+    (a, b) => b.gainPoints - a.gainPoints || a.he4 - b.he4 || b.soTC - a.soTC,
+  );
+}
+
+function computeOptimalImproveSelection(candidates, state, targetTier, targetGrade4) {
+  const ctkSource =
+    _portalCtkData || (typeof _ctkCache !== "undefined" ? _ctkCache : null);
+  const remInfo = computeRemainingCtkGpaCourses(
+    state.globalHistory,
+    ctkSource,
+    progressState.total || 130,
+    progressState.current || 0,
+  );
+  const totalGpaTC = remInfo.effectiveCumTC + remInfo.remTC;
+  // Tính mức thiếu hụt chất lượng khi giả định các môn còn lại đạt targetGrade4
+  const projectedWithRem =
+    remInfo.effectiveCumSum4 + targetGrade4 * remInfo.remTC;
+  const neededPoints = Math.max(0, targetTier * totalGpaTC - projectedWithRem);
+
+  const optimalCodes = new Set();
+  const eligible = candidates.filter((c) => targetGrade4 > c.he4 + 1e-6);
+
+  if (neededPoints > 1e-6) {
+    let gained = 0;
+    for (const c of eligible) {
+      if (gained >= neededPoints - 1e-9) break;
+      optimalCodes.add(c.code);
+      gained += (targetGrade4 - c.he4) * c.soTC;
+    }
+    return {
+      remInfo,
+      totalGpaTC,
+      neededPoints,
+      optimalCodes,
+      strictlyRequired: true,
+      canReachWithOptimal: gained >= neededPoints - 1e-9,
+    };
+  }
+
+  // Nếu học tốt các môn còn lại đã đủ, vẫn gợi ý top 3 môn điểm thấp tăng GPA mạnh nhất
+  eligible.slice(0, 3).forEach((c) => optimalCodes.add(c.code));
+  return {
+    remInfo,
+    totalGpaTC,
+    neededPoints: 0,
+    optimalCodes,
+    strictlyRequired: false,
+    canReachWithOptimal: true,
+  };
+}
+
+function openImproveView() {
+  const st = _lastGradeCalcState;
+  const curGpa4 = st && st.cumTC > 0 ? st.cumSum4 / st.cumTC : 0;
+
+  // Mặc định chọn mục tiêu là hạng cao hơn kế tiếp
+  if (_improveState.targetTier === null) {
+    if (curGpa4 < 2.0) _improveState.targetTier = 2.0;
+    else if (curGpa4 < 2.5) _improveState.targetTier = 2.5;
+    else if (curGpa4 < 3.2) _improveState.targetTier = 3.2;
+    else _improveState.targetTier = 3.6;
+  }
+
+  const tierSelect = $("imp-target-tier");
+  if (tierSelect) tierSelect.value = String(_improveState.targetTier);
+  const gradeSelect = $("imp-target-grade");
+  if (gradeSelect) gradeSelect.value = String(_improveState.targetGrade4);
+
+  renderImproveView();
+}
+
+function renderImproveView() {
+  const tbody = $("improve-table-body");
+  const banner = $("improve-recommendation-banner");
+  if (!tbody) return;
+
+  const st = _lastGradeCalcState;
+  if (!st || !st.globalHistory || st.cumTC <= 0) {
+    tbody.innerHTML = `<tr><td colspan="8" class="text-center font-medium">Chưa có dữ liệu bảng điểm để phân tích cải thiện.</td></tr>`;
+    if (banner) banner.innerHTML = "";
+    return;
+  }
+
+  const curGpa4 = st.cumSum4 / st.cumTC;
+  const targetTier = Number(_improveState.targetTier || 3.2);
+  const targetGrade4 = Number(_improveState.targetGrade4 || 3.8);
+  const allCandidates = getImproveCandidates(st.globalHistory, targetGrade4);
+  const opt = computeOptimalImproveSelection(
+    allCandidates,
+    st,
+    targetTier,
+    targetGrade4,
+  );
+
+  // Tính mô phỏng theo các môn người dùng đang tick chọn
+  let extraPoints = 0;
+  let selectedCount = 0;
+  let selectedTC = 0;
+  allCandidates.forEach((c) => {
+    if (_improveState.selectedCodes.has(c.code)) {
+      const simGrade = Math.max(c.he4, _improveState.customTargets[c.code] ?? targetGrade4);
+      extraPoints += (simGrade - c.he4) * c.soTC;
+      selectedCount++;
+      selectedTC += c.soTC;
+    }
+  });
+
+  const simGpa4 = (st.cumSum4 + extraPoints) / st.cumTC;
+  const deltaGpa4 = simGpa4 - curGpa4;
+
+  // Cập nhật KPI strip
+  const elCur = $("imp-kpi-cur-gpa");
+  const elCurRank = $("imp-kpi-cur-rank");
+  const elSim = $("imp-kpi-sim-gpa");
+  const elDelta = $("imp-kpi-sim-delta");
+  const elSel = $("imp-kpi-selected-count");
+  const elRem = $("imp-kpi-ctk-rem");
+  const elTargetSt = $("imp-kpi-target-status");
+  const elTargetDt = $("imp-kpi-target-detail");
+
+  if (elCur) elCur.textContent = curGpa4.toFixed(2);
+  if (elCurRank) elCurRank.textContent = `Xếp loại hiện tại: ${getXepLoaiHocLuc(curGpa4)}`;
+  if (elSim) elSim.textContent = simGpa4.toFixed(2);
+  if (elDelta) {
+    elDelta.textContent =
+      selectedCount > 0
+        ? `+${deltaGpa4.toFixed(3)} điểm (${getXepLoaiHocLuc(simGpa4)})`
+        : "Tick chọn môn bên dưới để mô phỏng";
+  }
+  if (elSel) elSel.textContent = `${selectedCount} môn (${selectedTC} TC)`;
+  if (elRem) {
+    elRem.textContent = opt.remInfo.hasCtk
+      ? `CTK còn ${opt.remInfo.remTC} TC (${opt.remInfo.remainingCourses.length} môn)`
+      : "Chưa tải CTK (nên tải CTK để chính xác nhất)";
+  }
+
+  const tierName = getXepLoaiHocLuc(targetTier);
+  const projectedFinalGpa =
+    opt.totalGpaTC > 0
+      ? (opt.remInfo.effectiveCumSum4 + extraPoints + targetGrade4 * opt.remInfo.remTC) /
+        opt.totalGpaTC
+      : simGpa4;
+
+  if (elTargetSt && elTargetDt) {
+    if (simGpa4 >= targetTier - 1e-9) {
+      elTargetSt.textContent = `✅ Đạt ${tierName}`;
+      elTargetSt.className = "improve-kpi-val text-green";
+      elTargetDt.textContent = `GPA mô phỏng hiện tại đã vượt mốc ≥ ${targetTier.toFixed(2)}`;
+    } else if (projectedFinalGpa >= targetTier - 1e-9) {
+      elTargetSt.textContent = `✅ Khả thi (${projectedFinalGpa.toFixed(2)})`;
+      elTargetSt.className = "improve-kpi-val text-green";
+      elTargetDt.textContent = `Với ${selectedTC} TC cải thiện + ${opt.remInfo.remTC} TC còn lại đạt ${getGradeLetterFromHe4(targetGrade4)}`;
+    } else {
+      const remainGap = targetTier * opt.totalGpaTC - (opt.remInfo.effectiveCumSum4 + extraPoints + targetGrade4 * opt.remInfo.remTC);
+      elTargetSt.textContent = `⚠️ Còn thiếu điểm`;
+      elTargetSt.className = "improve-kpi-val text-orange";
+      elTargetDt.textContent = `Cần thêm ~${remainGap.toFixed(1)} điểm tín chỉ (chọn thêm môn cải thiện hoặc nâng lên A+)`;
+    }
+  }
+
+  // Banner đề xuất
+  if (banner) {
+    const optList = allCandidates.filter((c) => opt.optimalCodes.has(c.code));
+    const optTC = optList.reduce((s, c) => s + c.soTC, 0);
+    if (opt.strictlyRequired) {
+      banner.innerHTML = opt.canReachWithOptimal
+        ? `<strong>💡 Đề xuất tối ưu cho mốc ${escapeGradHtml(tierName)} (≥ ${targetTier.toFixed(2)}):</strong> Ngay cả khi ${opt.remInfo.remTC} TC còn lại đạt <b>${getGradeLetterFromHe4(targetGrade4)}</b>, bạn nên học cải thiện ít nhất <b>${optList.length} môn (${optTC} TC)</b> được đánh dấu <b>⭐ Ưu tiên</b> bên dưới.`
+        : `<strong>⚠️ Cảnh báo:</strong> Ở mức giả định <b>${getGradeLetterFromHe4(targetGrade4)}</b>, ngay cả khi cải thiện toàn bộ môn hiện có vẫn chưa đủ chạm mốc <b>${escapeGradHtml(tierName)}</b>. Hãy thử đổi điểm cải thiện giả định lên <b>A+ (4.0)</b>.`;
+    } else {
+      banner.innerHTML = `<strong>✅ Tin vui:</strong> Với ${opt.remInfo.remTC} TC còn lại trong ${opt.remInfo.hasCtk ? "CTK" : "lộ trình"}, bạn vẫn có thể chạm mốc <b>${escapeGradHtml(tierName)}</b> mà chưa bắt buộc học cải thiện. Tuy nhiên nếu muốn nâng GPA nhanh hơn, bạn có thể cân nhắc <b>${optList.length} môn (${optTC} TC)</b> điểm thấp nhất được đánh dấu <b>💡 Gợi ý</b>.`;
+    }
+  }
+
+  // Lọc danh sách hiển thị
+  const q = (_improveState.search || "").trim().toLowerCase();
+  const filtered = allCandidates.filter((c) => {
+    if (_improveState.gradeFilter !== "all" && c.bucket !== _improveState.gradeFilter) {
+      return false;
+    }
+    if (q) {
+      const hay = `${c.code} ${c.tenHP}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" class="text-center font-medium">Không tìm thấy môn học nào phù hợp bộ lọc.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered
+    .map((c) => {
+      const checked = _improveState.selectedCodes.has(c.code);
+      const simVal = _improveState.customTargets[c.code] ?? targetGrade4;
+      const gainGpa = Math.max(0, (simVal - c.he4) * c.soTC) / st.cumTC;
+      const isOpt = opt.optimalCodes.has(c.code);
+      const badgeHtml = isOpt
+        ? `<span class="imp-priority-badge ${opt.strictlyRequired ? "is-must" : "is-suggest"}">${opt.strictlyRequired ? "⭐ Ưu tiên" : "💡 Gợi ý"}</span>`
+        : `<span class="text-muted" style="font-size: 12px;">Tùy chọn</span>`;
+
+      return `
+        <tr class="${checked ? "imp-row-selected" : ""}">
+          <td class="text-center">
+            <input type="checkbox" class="imp-course-chk" data-code="${escapeGradHtml(c.code)}" ${checked ? "checked" : ""} aria-label="Chọn cải thiện ${escapeGradHtml(c.tenHP)}" />
+          </td>
+          <td class="font-medium">${escapeGradHtml(c.code)}</td>
+          <td>${escapeGradHtml(c.tenHP)}</td>
+          <td class="text-center font-bold">${c.soTC}</td>
+          <td class="text-center">
+            <span class="imp-grade-pill">${escapeGradHtml(c.letter)} (${c.he4.toFixed(1)})</span>
+            <div style="font-size: 11px; color: var(--text-muted);">Hệ 10: ${c.he10.toFixed(1)}</div>
+          </td>
+          <td class="text-center">
+            <select class="imp-row-target-select" data-code="${escapeGradHtml(c.code)}" aria-label="Chọn điểm giả định cho ${escapeGradHtml(c.tenHP)}">
+              <option value="4.0" ${Math.abs(simVal - 4.0) < 0.01 ? "selected" : ""}>A+ (4.0)</option>
+              <option value="3.8" ${Math.abs(simVal - 3.8) < 0.01 ? "selected" : ""}>A (3.8)</option>
+              <option value="3.5" ${Math.abs(simVal - 3.5) < 0.01 ? "selected" : ""}>B+ (3.5)</option>
+              <option value="3.0" ${Math.abs(simVal - 3.0) < 0.01 ? "selected" : ""}>B (3.0)</option>
+            </select>
+          </td>
+          <td class="text-center font-bold ${gainGpa > 0 ? "text-green" : "text-muted"}">
+            ${gainGpa > 0 ? `+${gainGpa.toFixed(3)}` : "0.000"}
+          </td>
+          <td class="text-center">${badgeHtml}</td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+function initImproveViewControls() {
+  if (_improveState.bound) return;
+  _improveState.bound = true;
+
+  const tierSel = $("imp-target-tier");
+  const gradeSel = $("imp-target-grade");
+  const filterSel = $("imp-filter-grade");
+  const searchInp = $("imp-search-input");
+  const btnAuto = $("btn-improve-auto-pick");
+  const btnClear = $("btn-improve-clear-pick");
+  const tbody = $("improve-table-body");
+
+  if (tierSel) {
+    tierSel.addEventListener("change", () => {
+      _improveState.targetTier = parseFloat(tierSel.value) || 3.2;
+      renderImproveView();
+    });
+  }
+  if (gradeSel) {
+    gradeSel.addEventListener("change", () => {
+      _improveState.targetGrade4 = parseFloat(gradeSel.value) || 3.8;
+      _improveState.customTargets = {};
+      renderImproveView();
+    });
+  }
+  if (filterSel) {
+    filterSel.addEventListener("change", () => {
+      _improveState.gradeFilter = filterSel.value || "all";
+      renderImproveView();
+    });
+  }
+  if (searchInp) {
+    searchInp.addEventListener("input", () => {
+      _improveState.search = searchInp.value || "";
+      renderImproveView();
+    });
+  }
+  if (btnAuto) {
+    btnAuto.addEventListener("click", () => {
+      const st = _lastGradeCalcState;
+      if (!st || !st.globalHistory) return;
+      const targetTier = Number(_improveState.targetTier || 3.2);
+      const targetGrade4 = Number(_improveState.targetGrade4 || 3.8);
+      const cands = getImproveCandidates(st.globalHistory, targetGrade4);
+      const opt = computeOptimalImproveSelection(cands, st, targetTier, targetGrade4);
+      _improveState.selectedCodes = new Set(opt.optimalCodes);
+      renderImproveView();
+    });
+  }
+  if (btnClear) {
+    btnClear.addEventListener("click", () => {
+      _improveState.selectedCodes.clear();
+      _improveState.customTargets = {};
+      renderImproveView();
+    });
+  }
+  if (tbody) {
+    tbody.addEventListener("change", (e) => {
+      const chk = e.target.closest(".imp-course-chk");
+      if (chk) {
+        const code = chk.dataset.code;
+        if (chk.checked) _improveState.selectedCodes.add(code);
+        else _improveState.selectedCodes.delete(code);
+        renderImproveView();
+        return;
+      }
+      const sel = e.target.closest(".imp-row-target-select");
+      if (sel) {
+        const code = sel.dataset.code;
+        _improveState.customTargets[code] = parseFloat(sel.value) || _improveState.targetGrade4;
+        _improveState.selectedCodes.add(code);
+        renderImproveView();
+      }
+    });
+  }
+}
+
+// =============================================================================
+// SUB-VIEW 2: BIỂU ĐỒ BIẾN ĐỘNG GPA QUA CÁC HỌC KỲ / NĂM HỌC
+// =============================================================================
+const _gpaChartState = {
+  scale: "4", // "4" | "10"
+  group: "semester", // "semester" | "year"
+  subtab: "trend", // "trend" | "class-avg"
+  selectedDotId: "",
+  classAvgCache: {},
+  cacheLoaded: false,
+  bound: false,
+};
+
+function parseAcademicYearFromSemesterName(name) {
+  const m = String(name || "").match(/(\d{4})[\s\-–_]+(\d{4})/);
+  return m ? `${m[1]} - ${m[2]}` : String(name || "Khác");
+}
+
+function formatSemesterDisplayName(name) {
+  const s = String(name || "").trim();
+  const hk = s.match(/(?:HK|Học\s*kỳ|Kỳ)\s*(\d+)/i);
+  const yr = s.match(/(\d{4})[\s\-–_]+(\d{4})/);
+  if (yr && hk) {
+    return `${yr[1]} - ${yr[2]} · Kỳ ${hk[1]}`;
+  }
+  if (yr) {
+    const rest = s
+      .replace(/\(\s*\d{4}[\s\-–_]+\d{4}\s*\)/g, "")
+      .replace(/\d{4}[\s\-–_]+\d{4}/g, "")
+      .replace(/^[\s\-–_·]+|[\s\-–_·]+$/g, "")
+      .trim();
+    return rest ? `${yr[1]} - ${yr[2]} · ${rest}` : `${yr[1]} - ${yr[2]}`;
+  }
+  if (hk) {
+    return `Kỳ ${hk[1]}`;
+  }
+  return s;
+}
+
+function makeShortSemesterLabel(name) {
+  const s = String(name || "").trim();
+  const hk = s.match(/(?:HK|Học\s*kỳ|Kỳ)\s*(\d+)/i);
+  const yr = s.match(/(\d{4})[\s\-–_]+(\d{4})/);
+  if (yr && hk) {
+    return `${yr[1].slice(2)}-${yr[2].slice(2)} · K${hk[1]}`;
+  }
+  if (yr) {
+    return `${yr[1]}-${yr[2]}`;
+  }
+  return s.length > 16 ? `${s.slice(0, 15)}…` : s;
+}
+
+function computeGpaTrendSeries(groupMode = "semester") {
+  const hist = (_lastGradeCalcState?.semesterHistory || []).filter(
+    (s) => s.hasGrades && s.semTC > 0,
+  );
+  if (hist.length === 0) return [];
+
+  if (groupMode === "semester") {
+    return hist.map((s) => ({
+      rawLabel: s.semesterName,
+      label: formatSemesterDisplayName(s.semesterName),
+      shortLabel: makeShortSemesterLabel(s.semesterName),
+      semTC: s.semTC,
+      termGpa10: s.sGpa10,
+      termGpa4: s.sGpa4,
+      cumGpa10: s.cGpa10,
+      cumGpa4: s.cGpa4,
+      termRank: getXepLoaiHocLuc(s.sGpa4 ?? 0),
+      cumRank: getXepLoaiHocLuc(s.cGpa4 ?? 0),
+    }));
+  }
+
+  // Gom nhóm theo Năm học (giữ nguyên thứ tự thời gian)
+  const yearOrder = [];
+  const yearMap = {};
+  hist.forEach((s) => {
+    const yr = parseAcademicYearFromSemesterName(s.semesterName);
+    if (!yearMap[yr]) {
+      yearOrder.push(yr);
+      yearMap[yr] = {
+        year: yr,
+        semTC: 0,
+        semSum10: 0,
+        semSum4: 0,
+        lastCum10: s.cGpa10,
+        lastCum4: s.cGpa4,
+      };
+    }
+    const bucket = yearMap[yr];
+    bucket.semTC += s.semTC;
+    bucket.semSum10 += s.semSum10;
+    bucket.semSum4 += s.semSum4;
+    bucket.lastCum10 = s.cGpa10;
+    bucket.lastCum4 = s.cGpa4;
+  });
+
+  return yearOrder.map((yr) => {
+    const b = yearMap[yr];
+    const t10 = b.semTC > 0 ? parseFloat(roundGPA(b.semSum10, b.semTC)) : 0;
+    const t4 = b.semTC > 0 ? parseFloat(roundGPA(b.semSum4, b.semTC)) : 0;
+    return {
+      label: `Năm học ${yr}`,
+      shortLabel: yr,
+      semTC: b.semTC,
+      termGpa10: t10,
+      termGpa4: t4,
+      cumGpa10: b.lastCum10,
+      cumGpa4: b.lastCum4,
+      termRank: getXepLoaiHocLuc(t4),
+      cumRank: getXepLoaiHocLuc(b.lastCum4 ?? 0),
+    };
+  });
+}
+
+function renderGpaChartView() {
+  const wrap = $("gpa-chart-svg-wrap");
+  const tbody = $("gpa-chart-table-body");
+  const titleEl = $("gpa-chart-title");
+  const legendTermEl = $("gpa-legend-term-label");
+  const periodColEl = $("gpa-table-period-col");
+  const termGroupColEl = $("gpa-table-term-group-col");
+  const tooltipEl = $("gpa-chart-tooltip");
+  if (!wrap || !tbody) return;
+
+  if (tooltipEl) tooltipEl.style.display = "none";
+
+  // Đồng bộ trạng thái nút segmented control
+  document.querySelectorAll("[data-gpa-scale]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.gpaScale === _gpaChartState.scale);
+  });
+  document.querySelectorAll("[data-gpa-group]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.gpaGroup === _gpaChartState.group);
+  });
+
+  const isScale4 = _gpaChartState.scale === "4";
+  const isYear = _gpaChartState.group === "year";
+  if (titleEl) {
+    titleEl.textContent = `Biến động GPA (${isScale4 ? "Hệ 4" : "Hệ 10"}) theo ${isYear ? "Năm học" : "Học kỳ"}`;
+  }
+  if (legendTermEl) {
+    legendTermEl.textContent = isYear ? "GPA Năm học" : "GPA Học kỳ";
+  }
+  if (periodColEl) {
+    periodColEl.textContent = isYear ? "Năm học" : "Học kỳ";
+  }
+  if (termGroupColEl) {
+    termGroupColEl.textContent = isYear ? "Điểm Năm học" : "Điểm Học kỳ";
+  }
+
+  const series = computeGpaTrendSeries(_gpaChartState.group);
+  if (series.length === 0) {
+    wrap.innerHTML = `<div class="grad-target-empty">Chưa có học kỳ nào có điểm tổng kết để vẽ biểu đồ.</div>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="text-center font-medium">Chưa có dữ liệu điểm tổng kết.</td></tr>`;
+    return;
+  }
+
+  // Vẽ SVG Line Chart (tỉ lệ ngang gọn để không chiếm quá nhiều chiều cao màn hình)
+  const W = 1120;
+  const H = 260;
+  const padL = 52;
+  const padR = 32;
+  const padT = 24;
+  const padB = 46;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxVal = isScale4 ? 4.0 : 10.0;
+  const gridTicks = isScale4 ? [0, 1.0, 2.0, 2.5, 3.2, 3.6, 4.0] : [0, 4.0, 5.5, 7.0, 8.5, 10.0];
+
+  const xAt = (idx) =>
+    series.length === 1 ? padL + plotW / 2 : padL + (idx / (series.length - 1)) * plotW;
+  const yAt = (val) => padT + plotH - (Math.max(0, Math.min(maxVal, val)) / maxVal) * plotH;
+
+  const termVals = series.map((d) => (isScale4 ? d.termGpa4 : d.termGpa10));
+  const cumVals = series.map((d) => (isScale4 ? d.cumGpa4 : d.cumGpa10));
+
+  const gridLinesSvg = gridTicks
+    .map((tick) => {
+      const y = yAt(tick);
+      const isHighlight = isScale4 ? tick === 3.2 || tick === 3.6 || tick === 2.5 : tick === 7.0 || tick === 8.5;
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}"
+          class="gpa-grid-line ${isHighlight ? "is-ref" : ""}" />
+        <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="gpa-axis-label">${tick.toFixed(1)}</text>
+      `;
+    })
+    .join("");
+
+  const termPts = termVals.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+  const cumPts = cumVals.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+
+  const cumAreaPts =
+    series.length > 1
+      ? `${xAt(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${cumPts} ${xAt(series.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)}`
+      : "";
+
+  const pointsAndLabelsSvg = series
+    .map((d, i) => {
+      const cx = xAt(i);
+      const ty = yAt(termVals[i]);
+      const cy = yAt(cumVals[i]);
+      const tooClose = Math.abs(ty - cy) < 18;
+      const tLabelY = tooClose ? (ty <= cy ? ty - 11 : ty + 16) : ty - 10;
+      const cLabelY = tooClose ? (cy < ty ? cy - 11 : cy + 16) : cy + 16;
+
+      return `
+        <g class="gpa-point-group" data-idx="${i}">
+          <line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${padT + plotH}" class="gpa-hover-guide" />
+          <circle cx="${cx.toFixed(1)}" cy="${ty.toFixed(1)}" r="5" class="gpa-dot-term" />
+          <text x="${cx.toFixed(1)}" y="${tLabelY.toFixed(1)}" text-anchor="middle" class="gpa-val-label is-term">${termVals[i].toFixed(2)}</text>
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5" class="gpa-dot-cum" />
+          <text x="${cx.toFixed(1)}" y="${cLabelY.toFixed(1)}" text-anchor="middle" class="gpa-val-label is-cum">${cumVals[i].toFixed(2)}</text>
+          <text x="${cx.toFixed(1)}" y="${H - 18}" text-anchor="middle" class="gpa-x-label">${escapeGradHtml(d.shortLabel)}</text>
+          <rect x="${(cx - Math.max(24, plotW / Math.max(2, series.length * 2))).toFixed(1)}" y="${padT}" width="${(Math.max(48, plotW / Math.max(1, series.length))).toFixed(1)}" height="${plotH + 26}" fill="transparent" class="gpa-hit-area" data-idx="${i}" />
+        </g>
+      `;
+    })
+    .join("");
+
+  wrap.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" class="gpa-line-svg" role="img" aria-label="Biểu đồ biến động GPA">
+      <defs>
+        <linearGradient id="gpaCumGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.22" />
+          <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.01" />
+        </linearGradient>
+      </defs>
+      ${gridLinesSvg}
+      ${cumAreaPts ? `<polygon points="${cumAreaPts}" fill="url(#gpaCumGrad)" />` : ""}
+      ${series.length > 1 ? `<polyline points="${termPts}" fill="none" class="gpa-line-term" />` : ""}
+      ${series.length > 1 ? `<polyline points="${cumPts}" fill="none" class="gpa-line-cum" />` : ""}
+      ${pointsAndLabelsSvg}
+    </svg>
+  `;
+
+  // Gắn sự kiện hover tooltip
+  if (tooltipEl) {
+    wrap.querySelectorAll(".gpa-hit-area").forEach((hit) => {
+      hit.addEventListener("mouseenter", () => {
+        const idx = parseInt(hit.dataset.idx, 10);
+        const item = series[idx];
+        if (!item) return;
+        const termValStr = isScale4 ? item.termGpa4.toFixed(2) : item.termGpa10.toFixed(2);
+        const cumValStr = isScale4 ? item.cumGpa4.toFixed(2) : item.cumGpa10.toFixed(2);
+        tooltipEl.innerHTML = `
+          <div class="gpa-tt-title">${escapeGradHtml(item.label)}</div>
+          <div class="gpa-tt-row"><span class="legend-swatch legend-term"></span> ${isYear ? "GPA Năm" : "GPA Kỳ"}: <strong>${termValStr}</strong> (${escapeGradHtml(item.termRank)})</div>
+          <div class="gpa-tt-row"><span class="legend-swatch legend-cum"></span> Tích lũy: <strong>${cumValStr}</strong> (${escapeGradHtml(item.cumRank)})</div>
+          <div class="gpa-tt-sub">Số tín chỉ tính GPA: ${item.semTC} TC</div>
+        `;
+        tooltipEl.style.display = "block";
+      });
+      hit.addEventListener("mousemove", (ev) => {
+        const card = wrap.closest(".gpa-chart-card");
+        if (!card) return;
+        const rect = card.getBoundingClientRect();
+        let left = ev.clientX - rect.left + 14;
+        let top = ev.clientY - rect.top - 12;
+        if (left + 230 > rect.width) left = ev.clientX - rect.left - 235;
+        if (top < 8) top = 8;
+        tooltipEl.style.left = `${Math.max(8, left)}px`;
+        tooltipEl.style.top = `${top}px`;
+      });
+      hit.addEventListener("mouseleave", () => {
+        tooltipEl.style.display = "none";
+      });
+    });
+  }
+
+  // Bảng thống kê bên dưới biểu đồ
+  if (!isYear) {
+    // Chia theo từng Năm học -> các Học kỳ bên dưới để dễ theo dõi
+    const yearOrder = [];
+    const yearGroups = {};
+    const histMap = {};
+    (_lastGradeCalcState?.semesterHistory || []).forEach((s) => {
+      if (s.hasGrades && s.semTC > 0) histMap[s.semesterName] = s;
+    });
+
+    series.forEach((d) => {
+      const yr = parseAcademicYearFromSemesterName(d.rawLabel || d.label);
+      if (!yearGroups[yr]) {
+        yearOrder.push(yr);
+        yearGroups[yr] = {
+          year: yr,
+          items: [],
+          totalTC: 0,
+          sum10: 0,
+          sum4: 0,
+        };
+      }
+      const g = yearGroups[yr];
+      g.items.push(d);
+      const raw = histMap[d.rawLabel || d.label];
+      g.totalTC += d.semTC;
+      g.sum10 += raw ? raw.semSum10 : d.termGpa10 * d.semTC;
+      g.sum4 += raw ? raw.semSum4 : d.termGpa4 * d.semTC;
+    });
+
+    let rowNum = 0;
+    tbody.innerHTML = yearOrder
+      .map((yr) => {
+        const g = yearGroups[yr];
+        const y10 = g.totalTC > 0 ? roundGPA(g.sum10, g.totalTC) : "0.00";
+        const y4 = g.totalTC > 0 ? roundGPA(g.sum4, g.totalTC) : "0.00";
+        const yRank = getXepLoaiHocLuc(parseFloat(y4));
+
+        const headerRow = `
+          <tr class="gpa-year-group-row">
+            <td colspan="9">
+              <div class="gpa-year-group-inner">
+                <span class="gpa-year-group-title">📅 Năm học ${escapeGradHtml(yr)}</span>
+                <span class="gpa-year-group-meta">
+                  <span>${g.items.length} học kỳ · ${g.totalTC} TC</span>
+                  <span>TB Năm: <strong>${y10}</strong> (Hệ 10) · <strong class="text-blue">${y4}</strong> (Hệ 4) — ${escapeGradHtml(yRank)}</span>
+                </span>
+              </div>
+            </td>
+          </tr>`;
+
+        const childRows = g.items
+          .map((d) => {
+            rowNum += 1;
+            const hkMatch = String(d.rawLabel || d.label).match(/(?:HK|Học\s*kỳ|Kỳ)\s*(\d+)/i);
+            const termLabel = hkMatch ? `Kỳ ${hkMatch[1]}` : d.label;
+            return `
+              <tr class="gpa-sem-child-row">
+                <td class="text-center">${rowNum}</td>
+                <td class="font-medium"><span class="gpa-sem-child-label">${escapeGradHtml(termLabel)}</span></td>
+                <td class="text-center">${d.semTC}</td>
+                <td class="text-center font-bold gpa-cell-term gpa-col-term-start">${d.termGpa10.toFixed(2)}</td>
+                <td class="text-center font-bold text-blue gpa-cell-term">${d.termGpa4.toFixed(2)}</td>
+                <td class="text-center gpa-cell-term">${escapeGradHtml(d.termRank)}</td>
+                <td class="text-center font-bold gpa-cell-cum gpa-col-cum-start">${d.cumGpa10.toFixed(2)}</td>
+                <td class="text-center font-bold text-orange gpa-cell-cum">${d.cumGpa4.toFixed(2)}</td>
+                <td class="text-center font-medium gpa-cell-cum">${escapeGradHtml(d.cumRank)}</td>
+              </tr>`;
+          })
+          .join("");
+
+        return headerRow + childRows;
+      })
+      .join("");
+  } else {
+    tbody.innerHTML = series
+      .map(
+        (d, idx) => `
+        <tr>
+          <td class="text-center">${idx + 1}</td>
+          <td class="font-medium">${escapeGradHtml(d.label)}</td>
+          <td class="text-center">${d.semTC}</td>
+          <td class="text-center font-bold gpa-cell-term gpa-col-term-start">${d.termGpa10.toFixed(2)}</td>
+          <td class="text-center font-bold text-blue gpa-cell-term">${d.termGpa4.toFixed(2)}</td>
+          <td class="text-center gpa-cell-term">${escapeGradHtml(d.termRank)}</td>
+          <td class="text-center font-bold gpa-cell-cum gpa-col-cum-start">${d.cumGpa10.toFixed(2)}</td>
+          <td class="text-center font-bold text-orange gpa-cell-cum">${d.cumGpa4.toFixed(2)}</td>
+          <td class="text-center font-medium gpa-cell-cum">${escapeGradHtml(d.cumRank)}</td>
+        </tr>`,
+      )
+      .join("");
+  }
+}
+
+function ensureClassAvgCacheLoaded() {
+  if (_gpaChartState.cacheLoaded) return Promise.resolve();
+  return new Promise((resolve) => {
+    if (typeof chrome === "undefined" || !chrome.storage?.local) {
+      _gpaChartState.cacheLoaded = true;
+      resolve();
+      return;
+    }
+    chrome.storage.local.get(["iuh_class_avg_cache"], (res) => {
+      if (res && res.iuh_class_avg_cache && typeof res.iuh_class_avg_cache === "object") {
+        _gpaChartState.classAvgCache = res.iuh_class_avg_cache;
+      }
+      _gpaChartState.cacheLoaded = true;
+      resolve();
+    });
+  });
+}
+
+function saveClassAvgCache() {
+  if (typeof chrome !== "undefined" && chrome.storage?.local) {
+    chrome.storage.local.set({ iuh_class_avg_cache: _gpaChartState.classAvgCache });
+  }
+}
+
+function switchGpaSubtab(subtab) {
+  const target = subtab === "class-avg" ? "class-avg" : "trend";
+  _gpaChartState.subtab = target;
+
+  document.querySelectorAll("[data-gpa-subtab]").forEach((btn) => {
+    const isActive = btn.dataset.gpaSubtab === target;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-selected", isActive ? "true" : "false");
+  });
+
+  const panelTrend = $("gpa-panel-trend");
+  const panelClassAvg = $("gpa-panel-class-avg");
+  const trendControls = $("gpa-trend-controls");
+  const classAvgControls = $("gpa-class-avg-controls");
+
+  if (panelTrend) panelTrend.style.display = target === "trend" ? "block" : "none";
+  if (panelClassAvg) panelClassAvg.style.display = target === "class-avg" ? "block" : "none";
+  if (trendControls) trendControls.style.display = target === "trend" ? "flex" : "none";
+  if (classAvgControls) classAvgControls.style.display = target === "class-avg" ? "flex" : "none";
+
+  if (target === "trend") {
+    renderGpaChartView();
+  } else {
+    loadAndRenderClassAvgView(false);
+  }
+}
+
+function truncateChartSubject(str, maxLen = 22) {
+  const s = String(str || "").trim();
+  if (s.length <= maxLen) return [s];
+  const words = s.split(/\s+/);
+  const lines = [];
+  let cur = "";
+  for (const w of words) {
+    if (!cur) cur = w;
+    else if ((cur + " " + w).length <= maxLen) cur += " " + w;
+    else {
+      lines.push(cur);
+      cur = w;
+      if (lines.length === 2) break;
+    }
+  }
+  if (cur && lines.length < 2) lines.push(cur);
+  else if (lines.length === 2 && words.join(" ").length > lines.join(" ").length) {
+    lines[1] = lines[1].slice(0, Math.max(4, maxLen - 1)) + "…";
+  }
+  return lines;
+}
+
+function renderClassAvgChartAndTable(dotLabel, items) {
+  const wrap = $("class-avg-svg-wrap");
+  const tbody = $("class-avg-table-body");
+  const titleEl = $("class-avg-chart-title");
+  const tooltipEl = $("class-avg-tooltip");
+  if (!wrap || !tbody) return;
+
+  if (tooltipEl) tooltipEl.style.display = "none";
+  if (titleEl) {
+    titleEl.textContent = dotLabel
+      ? `So sánh Điểm của bạn & Điểm TB lớp HP — ${dotLabel}`
+      : "So sánh Điểm của bạn & Điểm TB lớp học phần";
+  }
+
+  if (!items || items.length === 0) {
+    wrap.innerHTML = `<div class="grad-target-empty">Học kỳ này chưa có dữ liệu thống kê điểm lớp học phần trên cổng sinh viên.</div>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center font-medium">Chưa có dữ liệu điểm lớp học phần cho học kỳ này.</td></tr>`;
+    return;
+  }
+
+  const count = items.length;
+  const W = Math.max(1060, count * 130 + 100);
+  const H = 265;
+  const padL = 48;
+  const padR = 32;
+  const padT = 26;
+  const padB = 56;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const slotW = plotW / count;
+  const barW = Math.min(68, Math.max(28, slotW * 0.48));
+  const yAt = (val) => padT + plotH - (Math.max(0, Math.min(10, val)) / 10) * plotH;
+  const xCenter = (i) => padL + slotW * i + slotW / 2;
+
+  const gridTicks = [0, 2, 4, 5, 6, 8, 10];
+  const gridSvg = gridTicks
+    .map((t) => {
+      const y = yAt(t);
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}"
+          class="gpa-grid-line ${t === 5 || t === 8 ? "is-ref" : ""}" />
+        <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="gpa-axis-label">${t}</text>
+      `;
+    })
+    .join("");
+
+  // Đường nối Điểm TB lớp học phần
+  const avgCoords = items
+    .map((it, i) => (it.classAvg !== null ? `${xCenter(i).toFixed(1)},${yAt(it.classAvg).toFixed(1)}` : null))
+    .filter(Boolean);
+
+  const columnsAndDotsSvg = items
+    .map((it, i) => {
+      const cx = xCenter(i);
+      const bx = cx - barW / 2;
+      const myVal = it.myScore;
+      const hasBar = myVal !== null && !it.isHide;
+      const barTop = hasBar ? yAt(myVal) : yAt(0);
+      const barH = hasBar ? Math.max(2, padT + plotH - barTop) : 0;
+
+      const barEl = it.isHide
+        ? `<rect x="${bx.toFixed(1)}" y="${(padT + plotH - 36).toFixed(1)}" width="${barW.toFixed(1)}" height="36" rx="6" class="ca-bar-hidden" />
+           <text x="${cx.toFixed(1)}" y="${(padT + plotH - 14).toFixed(1)}" text-anchor="middle" class="ca-bar-label">🔒</text>`
+        : hasBar
+          ? `<rect x="${bx.toFixed(1)}" y="${barTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="6" class="ca-bar" />
+             <text x="${cx.toFixed(1)}" y="${(barTop - 7).toFixed(1)}" text-anchor="middle" class="ca-bar-label">${myVal.toFixed(1)}</text>`
+          : "";
+
+      const avgDotEl =
+        it.classAvg !== null
+          ? `<circle cx="${cx.toFixed(1)}" cy="${yAt(it.classAvg).toFixed(1)}" r="5.5" class="ca-dot-avg" />`
+          : "";
+
+      const labelLines = truncateChartSubject(it.subject, count > 5 ? 16 : 22);
+      const xLabelEl = labelLines
+        .map(
+          (line, li) =>
+            `<text x="${cx.toFixed(1)}" y="${(H - 36 + li * 15).toFixed(1)}" text-anchor="middle" class="ca-x-label">${escapeGradHtml(line)}</text>`,
+        )
+        .join("");
+
+      return `
+        <g class="gpa-point-group" data-ca-idx="${i}">
+          <rect x="${(padL + slotW * i).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" class="ca-slot-hover" />
+          ${barEl}
+          ${avgDotEl}
+          ${xLabelEl}
+          <rect x="${(padL + slotW * i).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH + 46}" fill="transparent" class="ca-hit-area" data-ca-idx="${i}" />
+        </g>
+      `;
+    })
+    .join("");
+
+  wrap.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" class="gpa-line-svg" role="img" aria-label="Biểu đồ so sánh Điểm của bạn và Điểm TB lớp học phần">
+      ${gridSvg}
+      ${avgCoords.length > 1 ? `<polyline points="${avgCoords.join(" ")}" fill="none" class="ca-line-avg" />` : ""}
+      ${columnsAndDotsSvg}
+    </svg>
+  `;
+
+  if (tooltipEl) {
+    wrap.querySelectorAll(".ca-hit-area").forEach((hit) => {
+      hit.addEventListener("mouseenter", () => {
+        const idx = parseInt(hit.dataset.caIdx, 10);
+        const it = items[idx];
+        if (!it) return;
+        const myStr = it.isHide
+          ? "🔒 Cần đánh giá môn học để xem"
+          : it.myScore !== null
+            ? `<strong>${it.myScore.toFixed(2)}</strong>`
+            : "—";
+        const avgStr = it.classAvg !== null ? `<strong>${it.classAvg.toFixed(2)}</strong>` : "—";
+        let diffHtml = "";
+        if (it.diff !== null) {
+          const sign = it.diff > 0 ? "+" : "";
+          const cls = it.diff > 0 ? "text-green" : it.diff < 0 ? "text-orange" : "text-muted";
+          const note = it.diff > 0 ? "cao hơn TB lớp" : it.diff < 0 ? "thấp hơn TB lớp" : "bằng TB lớp";
+          diffHtml = `<div class="gpa-tt-sub">Chênh lệch: <strong class="${cls}">${sign}${it.diff.toFixed(2)}</strong> (${note})</div>`;
+        }
+        tooltipEl.innerHTML = `
+          <div class="gpa-tt-title">${escapeGradHtml(it.subject)}</div>
+          <div class="gpa-tt-row"><span class="legend-swatch legend-bar-my"></span> Điểm của bạn: ${myStr}</div>
+          <div class="gpa-tt-row"><span class="legend-swatch legend-line-avg"></span> Điểm TB lớp HP: ${avgStr}</div>
+          ${diffHtml}
+        `;
+        tooltipEl.style.display = "block";
+      });
+      hit.addEventListener("mousemove", (ev) => {
+        const card = wrap.closest(".gpa-chart-card");
+        if (!card) return;
+        const rect = card.getBoundingClientRect();
+        let left = ev.clientX - rect.left + 14;
+        let top = ev.clientY - rect.top - 12;
+        if (left + 250 > rect.width) left = ev.clientX - rect.left - 255;
+        if (top < 8) top = 8;
+        tooltipEl.style.left = `${Math.max(8, left)}px`;
+        tooltipEl.style.top = `${top}px`;
+      });
+      hit.addEventListener("mouseleave", () => {
+        tooltipEl.style.display = "none";
+      });
+    });
+  }
+
+  tbody.innerHTML = items
+    .map((it, idx) => {
+      const myCell = it.isHide
+        ? `<span class="text-orange" title="Vui lòng thực hiện đánh giá môn học trên sv.iuh.edu.vn để xem điểm">🔒 Đang ẩn</span>`
+        : it.myScore !== null
+          ? `<strong>${it.myScore.toFixed(2)}</strong>`
+          : "—";
+      const avgCell = it.classAvg !== null ? `<strong>${it.classAvg.toFixed(2)}</strong>` : "—";
+
+      let diffCell = "—";
+      let badgeCell = `<span class="ca-diff-badge ca-diff-zero">Chưa đủ dữ liệu</span>`;
+      if (it.isHide) {
+        badgeCell = `<span class="ca-diff-badge ca-diff-neg">Chưa đánh giá</span>`;
+      } else if (it.diff !== null) {
+        if (it.diff > 0) {
+          diffCell = `<strong class="text-green">+${it.diff.toFixed(2)}</strong>`;
+          badgeCell = `<span class="ca-diff-badge ca-diff-pos">▲ Cao hơn TB lớp</span>`;
+        } else if (it.diff < 0) {
+          diffCell = `<strong class="text-orange">${it.diff.toFixed(2)}</strong>`;
+          badgeCell = `<span class="ca-diff-badge ca-diff-neg">▼ Thấp hơn TB lớp</span>`;
+        } else {
+          diffCell = `<strong>0.00</strong>`;
+          badgeCell = `<span class="ca-diff-badge ca-diff-zero">= Bằng TB lớp</span>`;
+        }
+      }
+
+      return `
+        <tr>
+          <td class="text-center">${idx + 1}</td>
+          <td class="font-medium">${escapeGradHtml(it.subject)}</td>
+          <td class="text-center">${myCell}</td>
+          <td class="text-center text-orange">${avgCell}</td>
+          <td class="text-center">${diffCell}</td>
+          <td class="text-center">${badgeCell}</td>
+        </tr>`;
+    })
+    .join("");
+}
+
+function filterPopulatedDotsForClassAvg(dotList) {
+  const gradedLabels = new Set();
+
+  (_lastGradeCalcState?.semesterHistory || []).forEach((s) => {
+    if (s.hasGrades && s.semTC > 0) {
+      gradedLabels.add(formatSemesterDisplayName(s.semesterName));
+    }
+  });
+
+  if (gradedLabels.size === 0 && Array.isArray(globalDashboardData?.semesters)) {
+    globalDashboardData.semesters.forEach((sem) => {
+      const hasScore = (sem.subjects || []).some(
+        (sub) => sub.diem10 !== null && sub.diem10 !== undefined && !isNaN(Number(sub.diem10)),
+      );
+      if (hasScore) {
+        gradedLabels.add(formatSemesterDisplayName(sem.semesterName));
+      }
+    });
+  }
+
+  const isKnownEmpty = (id) => {
+    const cached = _gpaChartState.classAvgCache[id];
+    return Array.isArray(cached) && cached.length === 0;
+  };
+
+  if (gradedLabels.size > 0) {
+    const matched = dotList.filter(
+      (d) => gradedLabels.has(formatSemesterDisplayName(d.label)) && !isKnownEmpty(d.id),
+    );
+    if (matched.length > 0) return matched;
+  }
+
+  const nonEmpty = dotList.filter((d) => !isKnownEmpty(d.id));
+  return nonEmpty.length > 0 ? nonEmpty : dotList;
+}
+
+function renderClassAvgDotPills(pillsEl, sortedDots, activeDotId) {
+  if (!pillsEl) return;
+  pillsEl.innerHTML = sortedDots
+    .map((d) => {
+      const isActive = d.id === activeDotId;
+      const label = formatSemesterDisplayName(d.label);
+      return `
+        <button
+          type="button"
+          role="tab"
+          aria-selected="${isActive ? "true" : "false"}"
+          class="ca-dot-pill ${isActive ? "active" : ""}"
+          data-dot-id="${escapeGradHtml(d.id)}"
+        >
+          ${escapeGradHtml(label)}
+        </button>`;
+    })
+    .join("");
+}
+
+async function loadAndRenderClassAvgView(forceRefresh = false) {
+  const pillsEl = $("class-avg-dot-pills");
+  const wrap = $("class-avg-svg-wrap");
+  const tbody = $("class-avg-table-body");
+  const refreshBtn = $("btn-refresh-class-avg");
+  if (!pillsEl || !wrap || !tbody) return;
+
+  await ensureClassAvgCacheLoaded();
+
+  let dotList = Array.isArray(globalDashboardData?.dotList)
+    ? globalDashboardData.dotList
+    : [];
+
+  if (dotList.length === 0) {
+    wrap.innerHTML = `<div class="grad-target-empty">⏳ Đang tải danh sách học kỳ từ sv.iuh.edu.vn...</div>`;
+    if (typeof fetchDashboardDotList === "function") {
+      const res = await fetchDashboardDotList();
+      if (res.status === "REQUIRE_LOGIN") {
+        pillsEl.innerHTML = "";
+        wrap.innerHTML = `<div class="grad-target-empty">🔑 Phiên đăng nhập <b>sv.iuh.edu.vn</b> đã hết hạn. Vui lòng quay lại Bảng điểm và bấm <b>Làm mới dữ liệu gốc</b> để đăng nhập lại.</div>`;
+        tbody.innerHTML = `<tr><td colspan="6" class="text-center font-medium text-orange">Cần đăng nhập lại sv.iuh.edu.vn</td></tr>`;
+        return;
+      }
+      dotList = res.dotList || [];
+      if (dotList.length > 0 && globalDashboardData) {
+        globalDashboardData.dotList = dotList;
+        if (typeof chrome !== "undefined" && chrome.storage?.local) {
+          chrome.storage.local.set({ iuh_grade_data: globalDashboardData });
+        }
+      }
+    }
+  }
+
+  if (dotList.length === 0) {
+    pillsEl.innerHTML = "";
+    wrap.innerHTML = `<div class="grad-target-empty">Chưa lấy được danh sách học kỳ từ sv.iuh.edu.vn. Hãy bấm <b>Làm mới dữ liệu gốc</b> ở trang Bảng điểm rồi thử lại.</div>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center font-medium">Chưa có dữ liệu.</td></tr>`;
+    return;
+  }
+
+  // Chỉ giữ lại các học kỳ đã có dữ liệu (khớp bảng điểm & không rỗng) — mới nhất lên trước
+  const populatedDots = filterPopulatedDotsForClassAvg(dotList);
+  const sortedDots = [...populatedDots].reverse();
+
+  if (
+    !_gpaChartState.selectedDotId ||
+    !sortedDots.some((d) => d.id === _gpaChartState.selectedDotId)
+  ) {
+    const def = populatedDots.find((d) => d.selected) || sortedDots[0];
+    _gpaChartState.selectedDotId = def ? def.id : sortedDots[0].id;
+  }
+
+  const activeDotId = _gpaChartState.selectedDotId;
+  renderClassAvgDotPills(pillsEl, sortedDots, activeDotId);
+
+  const activeDot = sortedDots.find((d) => d.id === activeDotId);
+  const dotLabel = activeDot ? formatSemesterDisplayName(activeDot.label) : `Đợt ${activeDotId}`;
+
+  if (!forceRefresh && Array.isArray(_gpaChartState.classAvgCache[activeDotId]) && _gpaChartState.classAvgCache[activeDotId].length > 0) {
+    renderClassAvgChartAndTable(dotLabel, _gpaChartState.classAvgCache[activeDotId]);
+    return;
+  }
+
+  if (refreshBtn) refreshBtn.disabled = true;
+  wrap.innerHTML = `<div class="grad-target-empty">⏳ Đang tải biểu đồ so sánh lớp học phần (${escapeGradHtml(dotLabel)})...</div>`;
+  tbody.innerHTML = `<tr><td colspan="6" class="text-center font-medium">Đang tải dữ liệu...</td></tr>`;
+
+  try {
+    if (typeof fetchClassAvgChartByDot !== "function") return;
+    const res = await fetchClassAvgChartByDot(activeDotId);
+    if (res.status === "REQUIRE_LOGIN") {
+      wrap.innerHTML = `<div class="grad-target-empty">🔑 Phiên đăng nhập <b>sv.iuh.edu.vn</b> đã hết hạn. Vui lòng quay lại Bảng điểm và bấm <b>Làm mới dữ liệu gốc</b> để khôi phục phiên.</div>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="text-center font-medium text-orange">Phiên đăng nhập hết hạn</td></tr>`;
+      return;
+    }
+    if (res.status === "ERROR") {
+      wrap.innerHTML = `<div class="grad-target-empty">⚠️ Không thể kết nối tới <b>sv.iuh.edu.vn</b>. Vui lòng kiểm tra mạng và bấm <b>🔄 Tải lại</b>.</div>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="text-center font-medium text-orange">Lỗi tải dữ liệu</td></tr>`;
+      return;
+    }
+    const items = res.items || [];
+    _gpaChartState.classAvgCache[activeDotId] = items;
+    saveClassAvgCache();
+
+    // Nếu học kỳ vừa tải thực tế không có dữ liệu trên cổng SV, ẩn pill rỗng và chuyển sang kỳ gần nhất khác
+    if (items.length === 0) {
+      const remaining = sortedDots.filter((d) => d.id !== activeDotId);
+      if (remaining.length > 0) {
+        _gpaChartState.selectedDotId = remaining[0].id;
+        renderClassAvgDotPills(pillsEl, remaining, _gpaChartState.selectedDotId);
+        loadAndRenderClassAvgView(false);
+        return;
+      }
+    }
+
+    renderClassAvgChartAndTable(dotLabel, items);
+  } finally {
+    if (refreshBtn) refreshBtn.disabled = false;
+  }
+}
+
+function initGpaChartControls() {
+  if (_gpaChartState.bound) return;
+  _gpaChartState.bound = true;
+
+  document.querySelectorAll("[data-gpa-subtab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchGpaSubtab(btn.dataset.gpaSubtab || "trend");
+    });
+  });
+
+  document.querySelectorAll("[data-gpa-scale]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      _gpaChartState.scale = btn.dataset.gpaScale || "4";
+      renderGpaChartView();
+    });
+  });
+
+  document.querySelectorAll("[data-gpa-group]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      _gpaChartState.group = btn.dataset.gpaGroup || "semester";
+      renderGpaChartView();
+    });
+  });
+
+  const dotPills = $("class-avg-dot-pills");
+  if (dotPills) {
+    dotPills.addEventListener("click", (e) => {
+      const btn = e.target.closest(".ca-dot-pill");
+      if (!btn || !btn.dataset.dotId) return;
+      if (_gpaChartState.selectedDotId === btn.dataset.dotId) return;
+      _gpaChartState.selectedDotId = btn.dataset.dotId;
+      loadAndRenderClassAvgView(false);
+    });
+  }
+
+  const refreshBtn = $("btn-refresh-class-avg");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", () => {
+      loadAndRenderClassAvgView(true);
+    });
+  }
+}
+
+function refreshActiveGradeSubViews() {
+  const tabImprove = $("tab-content-improve");
+  const tabGpaChart = $("tab-content-gpa-chart");
+  if (tabImprove && tabImprove.style.display !== "none") {
+    renderImproveView();
+  }
+  if (tabGpaChart && tabGpaChart.style.display !== "none") {
+    if (_gpaChartState.subtab === "class-avg") {
+      loadAndRenderClassAvgView(false);
+    } else {
+      renderGpaChartView();
+    }
+  }
 }
 
 window.computeRemainingCtkGpaCourses = computeRemainingCtkGpaCourses;
@@ -1356,12 +2931,81 @@ function updatePortalColorTrigger(id, hex) {
   if (display) display.textContent = hex;
 }
 
+function syncLmsCredsInputsState() {
+  const chkUseSv = $("setting-lms-use-sv-creds");
+  const customWrap = $("setting-lms-custom-creds");
+  const txtLmsUser = $("setting-lms-user");
+  const txtLmsPass = $("setting-lms-pass");
+  const useSv = chkUseSv ? chkUseSv.checked : true;
+  if (customWrap) {
+    customWrap.classList.toggle("is-disabled", useSv);
+  }
+  if (txtLmsUser) txtLmsUser.disabled = useSv;
+  if (txtLmsPass) txtLmsPass.disabled = useSv;
+}
+
+function renderNotifyHistoryList(history) {
+  const container = $("notify-history-list");
+  if (!container) return;
+  const items = Array.isArray(history) ? history : [];
+  if (items.length === 0) {
+    container.innerHTML = `<div class="notify-history-empty">Chưa có thông báo nào được ghi nhận.</div>`;
+    return;
+  }
+
+  container.innerHTML = items
+    .slice(0, 50)
+    .map((item) => {
+      const ts = item.createdAt
+        ? new Date(item.createdAt).toLocaleString("vi-VN")
+        : "";
+      const title = escapeGradHtml(item.title || "Thông báo IUH");
+      const message = escapeGradHtml(item.message || "");
+      const safeUrl =
+        item.url && /^https?:\/\//i.test(String(item.url))
+          ? escapeGradHtml(item.url)
+          : "";
+      return `
+        <div class="notify-history-item">
+          <div class="notify-history-item-head">
+            <strong class="notify-history-item-title">${title}</strong>
+            <span class="notify-history-item-time">${escapeGradHtml(ts)}</span>
+          </div>
+          ${message ? `<div class="notify-history-item-msg">${message}</div>` : ""}
+          ${
+            safeUrl
+              ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="notify-history-item-link">Mở trang liên quan ↗</a>`
+              : ""
+          }
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function loadNotifyHistoryToSettings() {
+  if (typeof chrome === "undefined" || !chrome.storage?.local) return;
+  chrome.storage.local.get(["iuh_notify_history"], (res) => {
+    renderNotifyHistoryList(res?.iuh_notify_history || []);
+  });
+}
+
 function loadSettingsToForm() {
   const txtWebApp = $("setting-webapp-url");
   const txtUser = $("setting-user");
   const txtPass = $("setting-pass");
   const chkAutoFill = $("setting-auto-fill");
   const chkAutoLogin = $("setting-auto-login");
+  const chkLmsAutoLogin = $("setting-lms-autologin");
+  const chkLmsUseSv = $("setting-lms-use-sv-creds");
+  const txtLmsUser = $("setting-lms-user");
+  const txtLmsPass = $("setting-lms-pass");
+  const chkNotifyEnabled = $("setting-notify-enabled");
+  const selNotifyInterval = $("setting-notify-interval");
+  const chkNotifyGrades = $("setting-notify-grades");
+  const chkNotifyExams = $("setting-notify-exams");
+  const chkNotifySchedule = $("setting-notify-schedule");
+  const chkNotifyLms = $("setting-notify-lms");
 
   chrome.storage.sync.get(
     [
@@ -1370,6 +3014,17 @@ function loadSettingsToForm() {
       "iuhPass",
       "autoFillInfo",
       "autoClickLogin",
+      "lmsAutoLoginEnabled",
+      "lmsUseSvCreds",
+      "lmsUser",
+      "lmsPass",
+      "notifyEnabled",
+      "notifyInterval",
+      "notifyNewGrades",
+      "notifyNewExams",
+      "notifyScheduleChanges",
+      "notifyLmsDeadlines",
+      "notifySettings",
       "customColors",
       "calendarColorDirect",
       "calendarColorOnline",
@@ -1383,6 +3038,59 @@ function loadSettingsToForm() {
       if (txtPass) txtPass.value = result.iuhPass || "";
       if (chkAutoFill) chkAutoFill.checked = result.autoFillInfo !== false;
       if (chkAutoLogin) chkAutoLogin.checked = result.autoClickLogin !== false;
+
+      if (chkLmsAutoLogin) {
+        chkLmsAutoLogin.checked = result.lmsAutoLoginEnabled === true;
+      }
+      if (chkLmsUseSv) {
+        chkLmsUseSv.checked = result.lmsUseSvCreds !== false;
+      }
+      if (txtLmsUser) txtLmsUser.value = result.lmsUser || "";
+      if (txtLmsPass) txtLmsPass.value = result.lmsPass || "";
+      syncLmsCredsInputsState();
+
+      const ns = result.notifySettings && typeof result.notifySettings === "object"
+        ? result.notifySettings
+        : {};
+      if (chkNotifyEnabled) {
+        chkNotifyEnabled.checked =
+          result.notifyEnabled !== undefined
+            ? result.notifyEnabled !== false
+            : ns.enabled !== false;
+      }
+      if (selNotifyInterval) {
+        const iv = Number(
+          result.notifyInterval !== undefined ? result.notifyInterval : ns.intervalMinutes,
+        );
+        const validIv = [15, 30, 60, 120].includes(iv) ? String(iv) : "30";
+        selNotifyInterval.value = validIv;
+      }
+      if (chkNotifyGrades) {
+        chkNotifyGrades.checked =
+          result.notifyNewGrades !== undefined
+            ? result.notifyNewGrades !== false
+            : ns.notifyNewGrades !== false;
+      }
+      if (chkNotifyExams) {
+        chkNotifyExams.checked =
+          result.notifyNewExams !== undefined
+            ? result.notifyNewExams !== false
+            : ns.notifyNewExams !== false;
+      }
+      if (chkNotifySchedule) {
+        chkNotifySchedule.checked =
+          result.notifyScheduleChanges !== undefined
+            ? result.notifyScheduleChanges !== false
+            : ns.notifyScheduleChanges !== false;
+      }
+      if (chkNotifyLms) {
+        chkNotifyLms.checked =
+          result.notifyLmsDeadlines !== undefined
+            ? result.notifyLmsDeadlines !== false
+            : ns.notifyLmsDeadlines !== false;
+      }
+
+      loadNotifyHistoryToSettings();
 
       const isValidHex = (hex) => /^#[0-9a-fA-F]{6}$/.test(hex);
       const getHex = (val, altVal, fallback) =>
@@ -1434,6 +3142,16 @@ function saveSettingsFromForm() {
   const txtPass = $("setting-pass");
   const chkAutoFill = $("setting-auto-fill");
   const chkAutoLogin = $("setting-auto-login");
+  const chkLmsAutoLogin = $("setting-lms-autologin");
+  const chkLmsUseSv = $("setting-lms-use-sv-creds");
+  const txtLmsUser = $("setting-lms-user");
+  const txtLmsPass = $("setting-lms-pass");
+  const chkNotifyEnabled = $("setting-notify-enabled");
+  const selNotifyInterval = $("setting-notify-interval");
+  const chkNotifyGrades = $("setting-notify-grades");
+  const chkNotifyExams = $("setting-notify-exams");
+  const chkNotifySchedule = $("setting-notify-schedule");
+  const chkNotifyLms = $("setting-notify-lms");
   const btnSaveSettings = $("btn-save-settings");
 
   if (!txtWebApp || !txtUser || !txtPass || !chkAutoFill || !chkAutoLogin)
@@ -1451,12 +3169,34 @@ function saveSettingsFromForm() {
   const hexPostponed = getColorHex("setting-color-postponed", GOOGLE_COLORS["tam-ngung"]);
   const hexExam = getColorHex("setting-color-exam", GOOGLE_COLORS["thi"]);
 
+  const notifyIntervalNum = Number(selNotifyInterval?.value || 30) || 30;
+  const notifySettingsObj = {
+    enabled: chkNotifyEnabled ? chkNotifyEnabled.checked : true,
+    intervalMinutes: notifyIntervalNum,
+    notifyNewGrades: chkNotifyGrades ? chkNotifyGrades.checked : true,
+    notifyNewExams: chkNotifyExams ? chkNotifyExams.checked : true,
+    notifyScheduleChanges: chkNotifySchedule ? chkNotifySchedule.checked : true,
+    notifyLmsDeadlines: chkNotifyLms ? chkNotifyLms.checked : true,
+    lmsRemindHours: [24, 3],
+  };
+
   const dataToSave = {
     webAppUrl: txtWebApp.value.trim(),
     iuhUser: txtUser.value.trim(),
     iuhPass: txtPass.value,
     autoFillInfo: chkAutoFill.checked,
     autoClickLogin: chkAutoLogin.checked,
+    lmsAutoLoginEnabled: chkLmsAutoLogin ? chkLmsAutoLogin.checked : false,
+    lmsUseSvCreds: chkLmsUseSv ? chkLmsUseSv.checked : true,
+    lmsUser: txtLmsUser ? txtLmsUser.value.trim() : "",
+    lmsPass: txtLmsPass ? txtLmsPass.value : "",
+    notifyEnabled: notifySettingsObj.enabled,
+    notifyInterval: notifySettingsObj.intervalMinutes,
+    notifyNewGrades: notifySettingsObj.notifyNewGrades,
+    notifyNewExams: notifySettingsObj.notifyNewExams,
+    notifyScheduleChanges: notifySettingsObj.notifyScheduleChanges,
+    notifyLmsDeadlines: notifySettingsObj.notifyLmsDeadlines,
+    notifySettings: notifySettingsObj,
     calendarColorDirect: hexDirect,
     calendarColorOnline: hexOnline,
     calendarColorPractice: hexPractice,
@@ -1472,6 +3212,15 @@ function saveSettingsFromForm() {
   };
 
   chrome.storage.sync.set(dataToSave, () => {
+    try {
+      chrome.runtime.sendMessage(
+        { action: "updateNotifySettings", settings: notifySettingsObj },
+        () => {
+          const ignoreErr = chrome.runtime.lastError;
+        },
+      );
+    } catch (_) {}
+
     if (btnSaveSettings) {
       const oldText = btnSaveSettings.innerText;
       btnSaveSettings.innerText = "✅ Đã cấu hình hệ thống thành công!";
@@ -1521,9 +3270,11 @@ function initSurveyWidget() {
     "nav-settings",
     "nav-ctk",
     "nav-lhp",
+    "nav-lms",
+    "nav-drl",
   ];
   const getCurrentContentNav = () =>
-    ["nav-grades", "nav-export", "nav-settings", "nav-ctk", "nav-lhp"]
+    ["nav-grades", "nav-export", "nav-settings", "nav-ctk", "nav-lhp", "nav-lms", "nav-drl"]
       .map((id) => $(id))
       .find((el) => el && el.classList.contains("active")) || $("nav-grades");
   const setExclusiveNavActive = (targetEl) => {
@@ -1644,6 +3395,8 @@ function initScheduleModal() {
     "nav-settings",
     "nav-ctk",
     "nav-lhp",
+    "nav-lms",
+    "nav-drl",
   ];
   let prevContentNavBeforeModal = null;
   const setExclusiveNavActive = (targetEl) => {
@@ -1657,7 +3410,7 @@ function initScheduleModal() {
   navSchedule.addEventListener("click", (e) => {
     e.preventDefault();
     prevContentNavBeforeModal =
-      ["nav-grades", "nav-export", "nav-settings", "nav-ctk", "nav-lhp"]
+      ["nav-grades", "nav-export", "nav-settings", "nav-ctk", "nav-lhp", "nav-lms", "nav-drl"]
         .map((id) => $(id))
         .find((el) => el && el.classList.contains("active")) || $("nav-grades");
     setExclusiveNavActive(navSchedule);
@@ -1982,12 +3735,18 @@ function initSettingsUI() {
   const navSettings = $("nav-settings");
   const navCtk = $("nav-ctk");
   const navLhp = $("nav-lhp");
+  const navLms = $("nav-lms");
+  const navDrl = $("nav-drl");
 
   const tabGrades = $("tab-content-grades");
+  const tabImprove = $("tab-content-improve");
+  const tabGpaChart = $("tab-content-gpa-chart");
   const tabExport = $("tab-content-export");
   const tabSettings = $("tab-content-settings");
   const tabCtk = $("tab-content-ctk");
   const tabLhp = $("tab-content-lhp");
+  const tabLms = $("tab-content-lms");
+  const tabDrl = $("tab-content-drl");
 
   const btnTogglePassword = $("btn-toggle-password");
   const txtPass = $("setting-pass");
@@ -1996,9 +3755,11 @@ function initSettingsUI() {
   const iconEyeHidden = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`;
 
   initPortalColorPickers();
+  initImproveViewControls();
+  initGpaChartControls();
 
-  const ALL_NAVS = [navGrades, navSchedule, navSurvey, navExport, navSettings, navCtk, navLhp];
-  const ALL_TABS = [tabGrades, tabExport, tabSettings, tabCtk, tabLhp];
+  const ALL_NAVS = [navGrades, navSchedule, navSurvey, navExport, navSettings, navCtk, navLhp, navLms, navDrl];
+  const ALL_TABS = [tabGrades, tabImprove, tabGpaChart, tabExport, tabSettings, tabCtk, tabLhp, tabLms, tabDrl];
 
   function switchActiveNav(activeId) {
     ALL_NAVS.forEach((nav) => {
@@ -2015,10 +3776,20 @@ function initSettingsUI() {
       if (tab) tab.style.display = "none";
     });
 
-    switchActiveNav(`nav-${tabName}`);
+    const navId =
+      tabName === "improve" || tabName === "gpa-chart"
+        ? "nav-grades"
+        : `nav-${tabName}`;
+    switchActiveNav(navId);
 
     if (tabName === "grades") {
-      if (tabGrades) tabGrades.style.display = "block";
+      if (tabGrades) tabGrades.style.display = "flex";
+    } else if (tabName === "improve") {
+      if (tabImprove) tabImprove.style.display = "block";
+      openImproveView();
+    } else if (tabName === "gpa-chart") {
+      if (tabGpaChart) tabGpaChart.style.display = "block";
+      switchGpaSubtab(_gpaChartState.subtab || "trend");
     } else if (tabName === "export") {
       if (tabExport) tabExport.style.display = "block";
       if (typeof loadExportTab === "function") loadExportTab();
@@ -2031,6 +3802,20 @@ function initSettingsUI() {
     } else if (tabName === "lhp") {
       if (tabLhp) tabLhp.style.display = "block";
       loadLhpTab();
+    } else if (tabName === "lms") {
+      if (tabLms) tabLms.style.display = "block";
+      if (typeof window.initLmsTab === "function") {
+        window.initLmsTab();
+      } else if (typeof window.loadLmsTab === "function") {
+        window.loadLmsTab();
+      }
+    } else if (tabName === "drl") {
+      if (tabDrl) tabDrl.style.display = "block";
+      if (typeof window.loadDrlTab === "function") {
+        window.loadDrlTab();
+      } else if (typeof window.initDrlTab === "function") {
+        window.initDrlTab();
+      }
     }
   }
 
@@ -2097,6 +3882,57 @@ function initSettingsUI() {
     });
   }
 
+  if (navLms) {
+    navLms.addEventListener("click", (e) => {
+      e.preventDefault();
+      switchTab("lms");
+    });
+  }
+
+  if (navDrl) {
+    navDrl.addEventListener("click", (e) => {
+      e.preventDefault();
+      switchTab("drl");
+    });
+  }
+
+  const chkLmsUseSv = $("setting-lms-use-sv-creds");
+  if (chkLmsUseSv) {
+    chkLmsUseSv.addEventListener("change", syncLmsCredsInputsState);
+  }
+
+  const btnTestSmartNotify = $("btn-test-smart-notify");
+  const smartNotifyStatus = $("smart-notify-test-status");
+  if (btnTestSmartNotify) {
+    btnTestSmartNotify.addEventListener("click", () => {
+      btnTestSmartNotify.disabled = true;
+      if (smartNotifyStatus) {
+        smartNotifyStatus.textContent = "⏳ Đang kiểm tra lần lượt Điểm, Lịch & LMS...";
+      }
+      chrome.runtime.sendMessage({ action: "runSmartNotifyCheckNow" }, (res) => {
+        btnTestSmartNotify.disabled = false;
+        if (chrome.runtime.lastError) {
+          if (smartNotifyStatus) {
+            smartNotifyStatus.textContent = "❌ Không thể kết nối background service worker.";
+          }
+          return;
+        }
+        if (res && res.ok) {
+          const cnt = res.notifications?.length || 0;
+          const sum = res.summary || {};
+          if (smartNotifyStatus) {
+            smartNotifyStatus.textContent = `✅ Đã kiểm tra xong (Điểm: ${sum.gradesStatus || "-"}, Lịch: ${sum.scheduleStatus || "-"}, LMS: ${sum.lmsStatus || "-"}) · ${cnt} thông báo mới.`;
+          }
+          loadNotifyHistoryToSettings();
+        } else {
+          if (smartNotifyStatus) {
+            smartNotifyStatus.textContent = `⚠️ ${res?.error || "Không thể chạy kiểm tra ngay."}`;
+          }
+        }
+      });
+    });
+  }
+
   const btnRefreshCtk = $("btn-refresh-ctk");
   if (btnRefreshCtk) {
     btnRefreshCtk.addEventListener("click", () => loadCtkTab(true));
@@ -2146,30 +3982,46 @@ function initSettingsUI() {
         recalculateOverallGPA();
       }
     }
+    if (area === "local" && changes.iuh_notify_history?.newValue) {
+      renderNotifyHistoryList(changes.iuh_notify_history.newValue);
+    }
   });
 
   const btnSyncCtkFromGrades = $("btn-sync-ctk-from-grades");
   if (btnSyncCtkFromGrades) {
-    btnSyncCtkFromGrades.addEventListener("click", async () => {
-      if (typeof fetchChuongTrinhKhung !== "function") return;
-      btnSyncCtkFromGrades.disabled = true;
-      const oldText = btnSyncCtkFromGrades.textContent;
-      btnSyncCtkFromGrades.textContent = "⏳ Đang tải...";
-      try {
-        const data = await fetchChuongTrinhKhung();
-        if (data) {
-          _portalCtkData = data;
-          if (typeof buildCtkIndex === "function") buildCtkIndex(data);
-          chrome.storage.local.set({ iuh_ctk_data: data });
-          if (globalDashboardData) recalculateOverallGPA();
-        } else {
-          alert("Vui lòng mở và đăng nhập trang dkhp.iuh.edu.vn trước, sau đó bấm 'Tải CTK' lại.");
-        }
-      } finally {
-        btnSyncCtkFromGrades.disabled = false;
-        btnSyncCtkFromGrades.textContent = oldText;
-      }
+    btnSyncCtkFromGrades.addEventListener("click", () =>
+      triggerSyncCtkFromGrades(btnSyncCtkFromGrades),
+    );
+  }
+
+  const btnOpenImprove = $("btn-open-improve-view");
+  if (btnOpenImprove) {
+    btnOpenImprove.addEventListener("click", () => switchTab("improve"));
+  }
+  const btnBackFromImprove = $("btn-back-from-improve");
+  if (btnBackFromImprove) {
+    btnBackFromImprove.addEventListener("click", () => switchTab("grades"));
+  }
+
+  const btnOpenGpaChart10 = $("btn-open-gpa-chart-10");
+  if (btnOpenGpaChart10) {
+    btnOpenGpaChart10.addEventListener("click", () => {
+      _gpaChartState.scale = "10";
+      _gpaChartState.subtab = "trend";
+      switchTab("gpa-chart");
     });
+  }
+  const btnOpenGpaChart4 = $("btn-open-gpa-chart-4");
+  if (btnOpenGpaChart4) {
+    btnOpenGpaChart4.addEventListener("click", () => {
+      _gpaChartState.scale = "4";
+      _gpaChartState.subtab = "trend";
+      switchTab("gpa-chart");
+    });
+  }
+  const btnBackFromGpaChart = $("btn-back-from-gpa-chart");
+  if (btnBackFromGpaChart) {
+    btnBackFromGpaChart.addEventListener("click", () => switchTab("grades"));
   }
 
   const btnSyncGrades = $("btn-sync-grades");
@@ -2181,13 +4033,15 @@ function initSettingsUI() {
 document.addEventListener("DOMContentLoaded", () => {
   if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.getCurrent) {
     chrome.tabs.getCurrent((tab) => {
-      if (tab && tab.id) {
-        chrome.tabs.getZoom(tab.id, (currentZoom) => {
-          if (Math.abs((currentZoom || 1) - 0.75) > 0.01) {
-            chrome.tabs.setZoom(tab.id, 0.75);
-          }
-        });
-      }
+      if (chrome.runtime?.lastError || !tab || !tab.id || !tab.url) return;
+      chrome.tabs.getZoom(tab.id, (currentZoom) => {
+        if (chrome.runtime?.lastError) return;
+        if (Math.abs((currentZoom || 1) - 0.75) > 0.01) {
+          chrome.tabs.setZoom(tab.id, 0.75, () => {
+            void chrome.runtime?.lastError;
+          });
+        }
+      });
     });
   }
 
