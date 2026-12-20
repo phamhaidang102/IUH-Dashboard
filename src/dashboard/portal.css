@@ -365,15 +365,22 @@ body { margin: 0; font-family: var(--font-sans); background: radial-gradient(cir
     background-color: var(--bg-dark); /* Gán nền cho td để hàng tổng kết không bị lỗi đè */
 }
 
-/* Căn trái cho cột Mã HP và Tên môn học dễ đọc */
-.grade-table th:nth-child(1), .grade-table th:nth-child(2),
-.grade-table td:nth-child(1), .grade-table td:nth-child(2) {
+/* Căn trái cho cột Mã HP và Tên môn học dễ đọc (chỉ áp dụng dòng 1 của thead, không ảnh hưởng ô 1, 2 ở dòng 2) */
+.grade-table thead tr:first-child th:nth-child(1),
+.grade-table thead tr:first-child th:nth-child(2),
+.grade-table td:nth-child(1),
+.grade-table td:nth-child(2) {
     text-align: left;
 }
 
 /* Tắt viền phải của cột cuối cùng để không bị lẹm ra ngoài */
 .grade-table th:last-child, .grade-table td:last-child {
     border-right: none;
+}
+
+/* Giữ lại viền phải cho ô sub-th cuối cùng (Thực Hành 4) vì bên phải còn cột GK..Đạt (rowspan=2) */
+.grade-table thead tr:nth-child(2) th.sub-th:last-child {
+    border-right: 1px solid var(--border-color);
 }
 
 /* Hiệu ứng hover cho từng hàng */
