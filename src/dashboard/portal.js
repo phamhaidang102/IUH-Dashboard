@@ -151,6 +151,11 @@ function quyDoiHeChuVaHe4(diem10, isTotNghiep = false) {
   return { chu: "F", he4: 0.0, xepLoai: "Kém", isDat: false };
 }
 
+function roundHalfUp1(val) {
+  if (val === null || isNaN(val)) return null;
+  return Math.floor(val * 10 + 0.5 + 1e-9) / 10;
+}
+
 function tinhDiemTongKet({
   tkVals,
   thVals,
@@ -200,18 +205,14 @@ function tinhDiemTongKet({
     if (diemTH_TongKet !== null && diemThi !== null) {
       const j_lt = soTC > 1 ? soTC - 1 : 1;
       const j_th = 1;
-      return parseFloat(
-        ((diemLT * j_lt + diemTH_TongKet * j_th) / soTC).toFixed(1),
-      );
+      return roundHalfUp1((diemLT * j_lt + diemTH_TongKet * j_th) / soTC);
     }
     return null;
   }
 
   if (diemThi !== null && diemThi < 3.0) return diemThi;
   if (diemThi !== null && diemGK !== null && diemTK_TongKet !== null) {
-    return parseFloat(
-      (0.5 * diemThi + 0.3 * diemGK + 0.2 * diemTK_TongKet).toFixed(1),
-    );
+    return roundHalfUp1(0.5 * diemThi + 0.3 * diemGK + 0.2 * diemTK_TongKet);
   }
 
   return null;
@@ -644,11 +645,13 @@ function computeCumulativeAggregates(globalHistory) {
   let cumTCDat = 0;
 
   Object.values(globalHistory).forEach((sub) => {
-    if (sub.isDat) cumTCDat += sub.soTC;
-    if (!sub.isExcluded) {
-      cumTC += sub.soTC;
-      cumSum10 += sub.he10 * sub.soTC;
-      cumSum4 += sub.he4 * sub.soTC;
+    if (sub.isDat) {
+      cumTCDat += sub.soTC;
+      if (!sub.isExcluded) {
+        cumTC += sub.soTC;
+        cumSum10 += sub.he10 * sub.soTC;
+        cumSum4 += sub.he4 * sub.soTC;
+      }
     }
   });
 

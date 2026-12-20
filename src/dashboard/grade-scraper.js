@@ -2,11 +2,12 @@
 
 function lamTronDiemIUH(diem) {
   if (diem === null || isNaN(diem)) return null;
-  const phanNguyen = Math.floor(diem);
-  const phanLe = diem - phanNguyen;
+  const adjusted = diem + 1e-9;
+  const phanNguyen = Math.floor(adjusted);
+  const phanLe = adjusted - phanNguyen;
   if (phanLe < 0.25) return phanNguyen + 0.0;
-  else if (phanLe < 0.75) return phanNguyen + 0.5;
-  else return phanNguyen + 1.0;
+  if (phanLe < 0.75) return phanNguyen + 0.5;
+  return phanNguyen + 1.0;
 }
 
 async function fetchHtmlWithTimeout(url, timeoutMs = 15000) {
